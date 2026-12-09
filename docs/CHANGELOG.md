@@ -6,6 +6,22 @@ Formato de cada entrada: data, título curto, o que mudou e por quê (não só o
 
 ---
 
+## 2026-12-09 — M15.1: correção estrutural da captura de respostas (em implementação)
+
+Relato da equipe de Produtos (09/12/2026, 14h25, repetindo o de 27/11): respostas de brokers só no Outlook. Diagnóstico somente leitura (Graph, Supabase, logs da Vercel): 14 envios ao broker em 11 reservas, 10 respostas efetivas de broker, só 3 registradas; **7 respostas de broker não capturadas** (6 reservas) e ~15 de hotéis. Causas comprovadas por simulação com as funções do M15:
+
+- **C1** — Expedia responde em conversa nova, de outro domínio, citando só o localizador externo (751RC8, WTRPL8, SS3W14): nenhum critério de correspondência casa.
+- **C2** — o aviso de abertura de chamado da Hotelbeds é gravado como resposta (`metodo_interpretacao = 'ia'`, pendência "Mensagem automática"), a view cai em REVISAR e a reserva sai da leitura antes da confirmação real chegar (ZX55R8; mesmo padrão de 26/11).
+- **C3** — status manual tira a reserva da leitura (BVL4B1, SS3W14, 3PHS25).
+- **C4** — só o último envio de cada canal é buscado; respostas vinculadas a envios anteriores se perdem (lado do hotel: 751RC8/Universal, RHG2P4).
+- **C5** — teto de 20 páginas × 50 com ordem crescente cortaria as mensagens mais novas (latente).
+
+Achados adicionais na revisão do plano: a view `audit_status` está sem `security_invoker` (usuário autenticado **inativo** consegue lê-la — falha pré-existente); 12 acomodações têm mais de um localizador externo no mesmo campo (`/`, `~`); as 64 linhas `reenvio` são todas cobranças automáticas; as 13 respostas "Mensagem automática" incluem devoluções, avisos de chamado e mensagens possivelmente relevantes.
+
+PRD M15.1 v1.0 + complemento §21 e plano técnico rev. 2 aprovados com as decisões D-a ("Aguardar nova resposta", marcada por padrão), D-b (domínios em `brokers`, sugestões em tabela auxiliar), D-c (rollback com bloqueio da leitura antiga) e D-d (reconciliação 72 h/6 h e 7 dias/diária). Regras: PRD §4.6; entregáveis e decisões: `docs/PLAN.md` Milestone 15.1. Implantação em produção e recuperação histórica dependem de nova autorização.
+
+---
+
 ## 2026-12-09 — M15: identificação de reservas, deduplicação e múltiplas acomodações
 
 PRD M15 (09/12/2026), a partir de um diagnóstico da equipe de Produtos (BV Group). Branch `feat/m15-reservation-identity`. Plano técnico rev. 2 aprovado com pontos complementares. **Implementado e testado localmente; migrations aplicadas em produção em 2026-12-09 (autorizado). Homologação no banco compartilhado: 25/25. Merge em `main` (`ef01d99`) e deploy de produção em 2026-12-09 (20:03 UTC); smoke test OK com a importação suspensa, flag removida às 20:11 UTC e preview sintético conferido sem gravar nada.** Renumeração dos milestones seguintes: M16 PDF, M17 Tavily/contatos, M18 homologação.
