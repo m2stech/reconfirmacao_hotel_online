@@ -6,9 +6,9 @@ Formato de cada entrada: data, título curto, o que mudou e por quê (não só o
 
 ---
 
-## 2026-12-09 — M15: identificação de reservas, deduplicação e múltiplas acomodações 
+## 2026-12-09 — M15: identificação de reservas, deduplicação e múltiplas acomodações
 
-PRD M15 (09/12/2026), a partir de um diagnóstico da equipe de Produtos (BV Group). Branch `feat/m15-reservation-identity`. Plano técnico rev. 2 aprovado com pontos complementares. **Implementado e testado localmente; migrations aplicadas em produção em 2026-12-09 (autorizado). Homologação no banco compartilhado: 25/25. Importações suspensas (`IMPORTACAO_SUSPENSA=true` na Vercel) até lá.** Renumeração dos milestones seguintes: M16 PDF, M17 Tavily/contatos, M18 homologação.
+PRD M15 (09/12/2026), a partir de um diagnóstico da equipe de Produtos (BV Group). Branch `feat/m15-reservation-identity`. Plano técnico rev. 2 aprovado com pontos complementares. **Implementado e testado localmente; migrations aplicadas em produção em 2026-12-09 (autorizado). Homologação no banco compartilhado: 25/25. Merge em `main` (`ef01d99`) e deploy de produção em 2026-12-09 (20:03 UTC); smoke test OK com a importação suspensa, flag removida às 20:11 UTC e preview sintético conferido sem gravar nada.** Renumeração dos milestones seguintes: M16 PDF, M17 Tavily/contatos, M18 homologação.
 
 **Problema 1 — reservas legítimas descartadas como duplicadas.** A deduplicação usava só hotel + localizador (constraint `UNIQUE (hotel_id, localizador)`, parser e rotas de import). Correção:
 - Chave de agrupamento **Agência + Hotel + Localizador + Check-in + Check-out + Fornecedor**; `Agencia` passa a ser coluna obrigatória.

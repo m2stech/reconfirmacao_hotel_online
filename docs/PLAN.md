@@ -440,7 +440,7 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 
 ## Milestone 15 — Identificação de reservas, deduplicação e múltiplas acomodações
 
-**Branch:** `feat/m15-reservation-identity` · **Origem:** PRD M15 (09/12/2026) · **Status: IMPLEMENTADO, migrations em produção, homologado (25/25).** Merge e deploy autorizados.
+**Branch:** `feat/m15-reservation-identity` · **Origem:** PRD M15 (09/12/2026) · **Status: CONCLUÍDO e em produção (2026-12-09).**
 
 **Objetivo:** identificar a reserva por Agência + Hotel + Localizador + Check-in + Check-out + Fornecedor, deduplicar por assinatura determinística garantida no banco e preservar todas as acomodações (1:N, com quantidade de quartos) no e-mail, na interpretação por IA e na correlação de respostas, sem alterar o comportamento do M14. Regras de produto: PRD §4.5. Detalhe técnico, testes e procedimento de implantação/rollback: entrada de 2026-12-09 no `docs/CHANGELOG.md`.
 
@@ -454,7 +454,8 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 - [x] Migrations `20261209130000`, `130100` e `130200` aplicadas em produção via Management API numa única transação explícita (autorizado pelo responsável em 2026-12-09, 19:51 UTC, fora da janela dos crons). Definição viva da view conferida idêntica ao rollback salvo antes de aplicar. Antes/depois: 84 reservas, 177 envios, 96 respostas, 13 envios ao broker inalterados; hash e distribuição de status da view **idênticos**; 84 acomodações legadas (1 por reserva, quantidade NULL); constraint antiga removida e índice de identidade criado; `reloptions` NULL e grants da view preservados; INSERT de `authenticated` revogado em `reservations`, `reservation_rooms` e `hotel_replies`; `importar_reserva` executável só por `authenticated`; RLS ativo nas tabelas novas.
 - [x] `IMPORTACAO_SUSPENSA=true` definida na Vercel (Production) antes das migrations. O código do M14 ignora a flag, mas a importação antiga falha fechada no INSERT revogado.
 - [x] Homologação com `homologacao-m15.manual.ts`: 25/25 (2026-12-09, autorizada; usuário de teste indicado pelo responsável). Corrigido o circuit breaker que bloqueava o registro de ambíguas com o limite de IA esgotado. Limpeza conferida (contagens e hash de status idênticos).
-- [ ] Merge e deploy (autorizados, após a homologação). Depois do deploy: smoke test com a flag ativa, então remover `IMPORTACAO_SUSPENSA`.
+- [x] Merge em `main` (`ef01d99`, autorizado) e deploy de produção `dpl_BBEN1RQV2hkhhnNhzazve72r2bhT` (20:03 UTC, fora da janela dos crons), Ready e commit status `success`. Smoke test com a flag ativa, com o usuário de teste: preview e confirm → 503 com a mensagem de suspensão; `/dashboard`, `/reservas/importar`, `/hoteis`, detalhe (acomodação legada) e exportação → 200; view com as colunas novas.
+- [x] `IMPORTACAO_SUSPENSA` removida e redeploy (`dpl_724ZfBRU5wcfvA9UKSeTCBYHJg4F` e redeploy seguinte, 20:11 UTC). Preview de RoomingList sintética em produção, sem confirmar: 1 reserva nova com 2 acomodações e 3 quartos, assinatura do banco; nada gravado (84 reservas, hash de status inalterado).
 
 ## Milestone 16 — Exportação completa do histórico em PDF (planejado)
 
