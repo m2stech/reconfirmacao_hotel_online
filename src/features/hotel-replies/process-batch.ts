@@ -147,11 +147,6 @@ export async function processarLoteDeRespostas(
 
   // ---------------- Fase 2: correlação global e interpretação ----------------
   for (const { mensagem, candidatas, avaliados, encontradaPor } of mensagens) {
-    if (resumo.chamadasIA >= opcoes.limiteChamadasIA) {
-      resumo.circuitBreakerAcionado = true;
-      break;
-    }
-
     let reservationIdErro = encontradaPor;
     try {
       const todas = [...candidatas, ...candidatasNoIndice(mensagem, indice, avaliados)];
@@ -195,6 +190,14 @@ export async function processarLoteDeRespostas(
         continue;
       }
       reservationIdErro = pendente.reservationId;
+
+      // Circuit breaker só antes da interpretação: registrar uma resposta
+      // ambígua não consome IA e não pode ficar bloqueado pelo limite. As
+      // mensagens não interpretadas ficam para a próxima execução.
+      if (resumo.chamadasIA >= opcoes.limiteChamadasIA) {
+        resumo.circuitBreakerAcionado = true;
+        continue;
+      }
 
       const resultado = await interpretarResposta(
         {

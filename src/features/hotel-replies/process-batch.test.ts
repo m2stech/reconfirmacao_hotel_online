@@ -402,7 +402,7 @@ describe("M14 RF03 — metadados e origem das respostas", () => {
 });
 
 describe("processarLoteDeRespostas — M15 resposta ambígua", () => {
-  async function ambienteAmbiguo(registrarRetorna: boolean) {
+  async function ambienteAmbiguo(registrarRetorna: boolean, limiteChamadasIA = 5) {
     const pendente1 = pendenteBase({ emailSendId: "send-1", reservationId: "reserva-1" });
     const pendente2 = pendenteBase({
       emailSendId: "send-2",
@@ -431,7 +431,7 @@ describe("processarLoteDeRespostas — M15 resposta ambígua", () => {
     vi.doMock("@/features/notifications/notify", () => ({ notificar }));
 
     const { processarLoteDeRespostas } = await import("./process-batch");
-    const resumo = await processarLoteDeRespostas({} as never, { limiteReservas: 10, limiteChamadasIA: 5 });
+    const resumo = await processarLoteDeRespostas({} as never, { limiteReservas: 10, limiteChamadasIA });
     return { resumo, registrar, persistir, interpretar, notificar };
   }
 
@@ -446,6 +446,14 @@ describe("processarLoteDeRespostas — M15 resposta ambígua", () => {
     expect(registrar.mock.calls[0][1].candidatas.map((c: { reservationId: string }) => c.reservationId).sort()).toEqual(["reserva-1", "reserva-2"]);
     expect(notificar).toHaveBeenCalledTimes(1);
     expect(notificar.mock.calls[0][1]).toMatchObject({ tipo: "revisao_humana" });
+  });
+
+  it("limite de IA esgotado não impede registrar e notificar a ambígua (não consome IA)", async () => {
+    const { resumo, registrar, interpretar, notificar } = await ambienteAmbiguo(true, 0);
+    expect(resumo.respostasAmbiguas).toBe(1);
+    expect(registrar).toHaveBeenCalledTimes(1);
+    expect(notificar).toHaveBeenCalledTimes(1);
+    expect(interpretar).not.toHaveBeenCalled();
   });
 
   it("já registrada em execução anterior: não notifica de novo", async () => {

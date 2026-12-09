@@ -124,7 +124,7 @@ function analiseIA(acomodacoes: unknown[], reservaConfirmada = "SIM") {
     regime_alimentar_confirmado: "SIM",
     numero_confirmacao_hotel: null,
     confirmacoes_multiplas: [],
-    status_pagamento: "INDEFINIDO",
+    status_pagamento: "NAO_INFORMADO",
     correspondencia_reserva: "CONFIRMADA",
     divergencias: [],
     evidencias_confirmacao: ["sintético"],
@@ -299,6 +299,7 @@ async function main() {
     });
     const idsAmb = reservasAmb.map((r) => r.id);
     const leitura1 = await processarLoteDeRespostas(admin, { limiteReservas: 25, limiteChamadasIA: 0, somenteReservationIds: idsAmb });
+    if (process.env.HOMOLOGACAO_DEBUG) console.log("DEBUG leitura ambígua:", JSON.stringify(leitura1));
     const { count: repliesAmb } = await db()
       .from("hotel_replies")
       .select("id, email_sends!inner(reservation_id)", { count: "exact", head: true })
@@ -338,7 +339,8 @@ async function main() {
     mensagensRecebidasFake.length = 0;
     mensagensRecebidasFake.push(mensagemMulti("p1", 1));
     respostasOpenAIFake.push(analiseIA([sim(1, 1), sim(2, null)]));
-    await processarLoteDeRespostas(admin, { limiteReservas: 25, limiteChamadasIA: 1, somenteReservationIds: [multi.id] });
+    const leituraP1 = await processarLoteDeRespostas(admin, { limiteReservas: 25, limiteChamadasIA: 1, somenteReservationIds: [multi.id] });
+    if (process.env.HOMOLOGACAO_DEBUG) console.log("DEBUG leitura parcial 1:", JSON.stringify(leituraP1));
     const { data: vParcial } = await db().from("audit_status").select("status, confirmacao_parcial").eq("reservation_id", multi.id).single();
     verificar("Parcial: 1 de 2 quartos → REVISAR com confirmacao_parcial", vParcial?.status === "REVISAR" && vParcial?.confirmacao_parcial === true, vParcial);
 
