@@ -20,6 +20,7 @@ function pendenteBase(overrides: Partial<ReservaPendenteDeResposta> = {}): Reser
       },
     ],
     contatosParaOrigem: { emailsHotel: ["reservas@hotel.test"], emailsBroker: [] },
+    estadoAcomodacoes: null,
     dadosParaIA: {
       hotel: "Hotel Fictício",
       localizador: "9QGJZN",
@@ -77,6 +78,11 @@ async function montarAmbiente(options: {
   }));
 
   const persistirMock = options.persistirMock ?? vi.fn().mockResolvedValue({ id: "reply-1" });
+  vi.doMock("./send-index", () => ({
+    carregarIndiceDeEnvios: vi.fn().mockResolvedValue([]),
+    listarRespostasAmbiguasConhecidas: vi.fn().mockResolvedValue(new Set()),
+    registrarRespostaAmbigua: vi.fn().mockResolvedValue(true),
+  }));
   vi.doMock("./persist", () => ({ persistirInterpretacao: persistirMock }));
 
   vi.doMock("@/features/notifications/notify", () => ({ notificar: vi.fn().mockResolvedValue(undefined) }));
@@ -126,6 +132,11 @@ describe("processarLoteDeRespostas", () => {
         return Promise.resolve([]);
       }),
     }));
+    vi.doMock("./send-index", () => ({
+      carregarIndiceDeEnvios: vi.fn().mockResolvedValue([]),
+      listarRespostasAmbiguasConhecidas: vi.fn().mockResolvedValue(new Set()),
+      registrarRespostaAmbigua: vi.fn().mockResolvedValue(true),
+    }));
     vi.doMock("./persist", () => ({ persistirInterpretacao: vi.fn().mockResolvedValue({ id: "reply-1" }) }));
     vi.doMock("@/lib/openai/client", async () => {
       const real = await vi.importActual<typeof import("@/lib/openai/client")>("@/lib/openai/client");
@@ -160,7 +171,10 @@ describe("processarLoteDeRespostas", () => {
 
     expect(resumo.chamadasIA).toBe(1);
     expect(resumo.circuitBreakerAcionado).toBe(true);
-    expect(resumo.reservasVerificadas).toBe(1);
+    // M15: a busca no Graph (fase 1) cobre o lote inteiro; o circuit breaker
+    // limita as chamadas de IA (fase 2) — a 2ª mensagem não é interpretada.
+    expect(resumo.reservasVerificadas).toBe(2);
+    expect(resumo.respostasProcessadas).toBe(1);
 
     vi.doUnmock("@/lib/openai/client");
   });
@@ -182,6 +196,11 @@ describe("processarLoteDeRespostas", () => {
         if (pendente2.envios.includes(envio)) return Promise.resolve([mensagemBase()]);
         return Promise.resolve([]);
       }),
+    }));
+    vi.doMock("./send-index", () => ({
+      carregarIndiceDeEnvios: vi.fn().mockResolvedValue([]),
+      listarRespostasAmbiguasConhecidas: vi.fn().mockResolvedValue(new Set()),
+      registrarRespostaAmbigua: vi.fn().mockResolvedValue(true),
     }));
     vi.doMock("./persist", () => ({ persistirInterpretacao: vi.fn().mockResolvedValue({ id: "reply-1" }) }));
     vi.doMock("@/features/notifications/notify", () => ({ notificar: vi.fn().mockResolvedValue(undefined) }));
@@ -239,6 +258,11 @@ describe("processarLoteDeRespostas", () => {
       }),
     }));
     const persistirMock = vi.fn().mockResolvedValue({ id: "reply-1" });
+    vi.doMock("./send-index", () => ({
+      carregarIndiceDeEnvios: vi.fn().mockResolvedValue([]),
+      listarRespostasAmbiguasConhecidas: vi.fn().mockResolvedValue(new Set()),
+      registrarRespostaAmbigua: vi.fn().mockResolvedValue(true),
+    }));
     vi.doMock("./persist", () => ({ persistirInterpretacao: persistirMock }));
     vi.doMock("@/features/notifications/notify", () => ({ notificar: vi.fn().mockResolvedValue(undefined) }));
 
@@ -295,6 +319,11 @@ describe("M14 RF03 — metadados e origem das respostas", () => {
       ),
     }));
     const persistirMock = vi.fn().mockResolvedValue({ id: "reply-1" });
+    vi.doMock("./send-index", () => ({
+      carregarIndiceDeEnvios: vi.fn().mockResolvedValue([]),
+      listarRespostasAmbiguasConhecidas: vi.fn().mockResolvedValue(new Set()),
+      registrarRespostaAmbigua: vi.fn().mockResolvedValue(true),
+    }));
     vi.doMock("./persist", () => ({ persistirInterpretacao: persistirMock }));
     vi.doMock("@/features/notifications/notify", () => ({ notificar: vi.fn().mockResolvedValue(undefined) }));
     const { processarLoteDeRespostas } = await import("./process-batch");
@@ -369,5 +398,67 @@ describe("M14 RF03 — metadados e origem das respostas", () => {
 
     expect(resumo.respostasProcessadas).toBe(2);
     expect(persistirMock.mock.calls.map((c) => c[2].origem)).toEqual(["hotel", "broker"]);
+  });
+});
+
+describe("processarLoteDeRespostas — M15 resposta ambígua", () => {
+  async function ambienteAmbiguo(registrarRetorna: boolean, limiteChamadasIA = 5) {
+    const pendente1 = pendenteBase({ emailSendId: "send-1", reservationId: "reserva-1" });
+    const pendente2 = pendenteBase({
+      emailSendId: "send-2",
+      reservationId: "reserva-2",
+      envios: [{ ...pendenteBase().envios[0], conversationId: "conv-2", internetMessageId: "<envio-2@snow.test>", graphMessageId: "graph-envio-2" }],
+    });
+    // A mesma mensagem casa só por assunto com as duas reservas (mesmo hotel,
+    // localizador e assunto) — o remetente não desempata.
+    const mensagem = mensagemBase({ conversationId: "conv-outra", criterioCorrespondencia: "assunto" });
+
+    vi.resetModules();
+    vi.doMock("./pending", () => ({ listarReservasAguardandoResposta: vi.fn().mockResolvedValue([pendente1, pendente2]) }));
+    vi.doMock("./queries", () => ({ listarInternetMessageIdsConhecidos: vi.fn().mockResolvedValue(new Set()) }));
+    vi.doMock("@/lib/graph/read-mail", () => ({ buscarMensagensDaConversa: vi.fn().mockResolvedValue([mensagem]) }));
+    const registrar = vi.fn().mockResolvedValue(registrarRetorna);
+    vi.doMock("./send-index", () => ({
+      carregarIndiceDeEnvios: vi.fn().mockResolvedValue([]),
+      listarRespostasAmbiguasConhecidas: vi.fn().mockResolvedValue(new Set()),
+      registrarRespostaAmbigua: registrar,
+    }));
+    const persistir = vi.fn().mockResolvedValue({ id: "reply-1" });
+    vi.doMock("./persist", () => ({ persistirInterpretacao: persistir }));
+    const interpretar = vi.fn();
+    vi.doMock("./interpret", async (importOriginal) => ({ ...(await importOriginal<object>()), interpretarResposta: interpretar }));
+    const notificar = vi.fn().mockResolvedValue(undefined);
+    vi.doMock("@/features/notifications/notify", () => ({ notificar }));
+
+    const { processarLoteDeRespostas } = await import("./process-batch");
+    const resumo = await processarLoteDeRespostas({} as never, { limiteReservas: 10, limiteChamadasIA });
+    return { resumo, registrar, persistir, interpretar, notificar };
+  }
+
+  it("não associa a nenhuma reserva, não chama IA, registra e notifica uma vez", async () => {
+    const { resumo, registrar, persistir, interpretar, notificar } = await ambienteAmbiguo(true);
+    expect(resumo.respostasAmbiguas).toBe(1);
+    expect(resumo.respostasProcessadas).toBe(0);
+    expect(resumo.chamadasIA).toBe(0);
+    expect(persistir).not.toHaveBeenCalled();
+    expect(interpretar).not.toHaveBeenCalled();
+    expect(registrar).toHaveBeenCalledTimes(1);
+    expect(registrar.mock.calls[0][1].candidatas.map((c: { reservationId: string }) => c.reservationId).sort()).toEqual(["reserva-1", "reserva-2"]);
+    expect(notificar).toHaveBeenCalledTimes(1);
+    expect(notificar.mock.calls[0][1]).toMatchObject({ tipo: "revisao_humana" });
+  });
+
+  it("limite de IA esgotado não impede registrar e notificar a ambígua (não consome IA)", async () => {
+    const { resumo, registrar, interpretar, notificar } = await ambienteAmbiguo(true, 0);
+    expect(resumo.respostasAmbiguas).toBe(1);
+    expect(registrar).toHaveBeenCalledTimes(1);
+    expect(notificar).toHaveBeenCalledTimes(1);
+    expect(interpretar).not.toHaveBeenCalled();
+  });
+
+  it("já registrada em execução anterior: não notifica de novo", async () => {
+    const { notificar, persistir } = await ambienteAmbiguo(false);
+    expect(notificar).not.toHaveBeenCalled();
+    expect(persistir).not.toHaveBeenCalled();
   });
 });

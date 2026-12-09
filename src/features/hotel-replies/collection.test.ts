@@ -446,3 +446,22 @@ describe("M14 RF02 — cobrança com destinatário obsoleto", () => {
     expect(resumo.notificacoesContatoObsoleto).toBe(1);
   });
 });
+
+describe("textoCobranca (M15: cita o período da reserva)", () => {
+  it("inclui o período quando conhecido, no idioma do hotel", async () => {
+    vi.resetModules();
+    const { textoCobranca } = await import("./collection");
+    const periodo = { dataCheckin: "2027-01-10", dataCheckout: "2027-01-12" };
+    expect(textoCobranca(1, "LOCT01", "pt", periodo)).toContain("reserva LOCT01 (de 10/01/2027 a 12/01/2027)");
+    expect(textoCobranca(1, "LOCT01", "es", periodo)).toContain("reserva LOCT01 (del 10/01/2027 al 12/01/2027)");
+    expect(textoCobranca(1, "LOCT01", "en", periodo)).toContain("reservation LOCT01 (from 10/01/2027 to 12/01/2027)");
+  });
+
+  it("sem período, mantém o texto anterior", async () => {
+    vi.resetModules();
+    const { textoCobranca } = await import("./collection");
+    expect(textoCobranca(2, "LOCT01", "pt")).toBe(
+      "Olá, ainda não recebemos sua resposta de reconfirmação da reserva LOCT01. Esta é a cobrança nº 2 — pedimos a confirmação o quanto antes para seguirmos com o atendimento."
+    );
+  });
+});

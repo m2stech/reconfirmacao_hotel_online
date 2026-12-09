@@ -13,20 +13,40 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import type { ReservaConsolidadaComHotel } from "@/features/reservations/parse-rooming-list";
+import type { GrupoImportacao } from "@/features/reservations/import-pipeline";
 
-type ReservaPreview = ReservaConsolidadaComHotel;
+type ReservaPreview = GrupoImportacao;
+
+const ROTULO_CLASSIFICACAO: Record<GrupoImportacao["classificacao"], string> = {
+  nova: "Novo",
+  duplicada: "Já processado",
+  duplicada_legado: "Já processado (antes do M15)",
+  invalida: "Inválida",
+};
+
+function hospedesDoGrupo(reserva: ReservaPreview): string {
+  return reserva.acomodacoes.flatMap((a) => a.hospedes.map((h) => h.nome)).join(", ");
+}
+
+function detalheAcomodacoes(reserva: ReservaPreview): string {
+  return reserva.acomodacoes
+    .map(
+      (a) =>
+        `Acomodação ${a.ordem}: ${a.categoria ?? "—"} · ${a.regimeAlimentar ?? "—"} · loc. externo ${a.localizadorExterno ?? "—"} · ${a.quantidadeHabitacoes} quarto(s)`
+    )
+    .join("\n");
+}
 
 type EstadoPreview =
   | { status: "vazio" }
   | { status: "carregando" }
   | { status: "erro"; mensagem: string; colunasFaltantes?: string[]; colunasEncontradas?: string[] }
-  | { status: "pronto"; arquivoNome: string; reservas: ReservaPreview[] };
+  | { status: "pronto"; arquivo: File; arquivoNome: string; reservas: ReservaPreview[]; avisosGerais: string[] };
 
 type EstadoConfirmacao =
   | { status: "idle" }
   | { status: "enviando" }
-  | { status: "sucesso"; importadas: number; puladas: number }
+  | { status: "sucesso"; importadas: number; puladas: number; comErroDeGravacao: number }
   | { status: "erro"; mensagem: string };
 
 export function ImportForm() {
@@ -59,12 +79,13 @@ export function ImportForm() {
       return;
     }
 
-    setPreview({ status: "pronto", arquivoNome: dados.arquivoNome, reservas: dados.reservas });
-    const novos = (dados.reservas as ReservaPreview[]).filter((reserva) => !reserva.jaProcessado).length;
-    toast.success(
-      `${dados.reservas.length} reserva(s) consolidada(s) por localizador em ${dados.arquivoNome}`,
-      { description: `${novos} nova(s), ${dados.reservas.length - novos} já processada(s).` }
-    );
+    const reservas = dados.reservas as ReservaPreview[];
+    setPreview({ status: "pronto", arquivo, arquivoNome: dados.arquivoNome, reservas, avisosGerais: dados.avisosGerais ?? [] });
+    const novos = reservas.filter((reserva) => reserva.classificacao === "nova").length;
+    const invalidas = reservas.filter((reserva) => reserva.classificacao === "invalida").length;
+    toast.success(`${reservas.length} reserva(s) consolidada(s) em ${dados.arquivoNome}`, {
+      description: `${novos} nova(s), ${reservas.length - novos - invalidas} já processada(s)${invalidas > 0 ? `, ${invalidas} inválida(s)` : ""}.`,
+    });
   }
 
   function onInputChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -83,12 +104,13 @@ export function ImportForm() {
     if (preview.status !== "pronto") return;
     setConfirmacao({ status: "enviando" });
 
-    const novasReservas = preview.reservas.filter((reserva) => !reserva.jaProcessado);
+    // M15: o servidor reprocessa o próprio arquivo (nunca reservas em JSON).
+    const formData = new FormData();
+    formData.append("arquivo", preview.arquivo);
 
     const resposta = await fetch("/api/reservations/import/confirm", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ arquivoNome: preview.arquivoNome, reservas: novasReservas }),
+      body: formData,
     });
     const dados = await resposta.json();
 
@@ -98,7 +120,12 @@ export function ImportForm() {
       return;
     }
 
-    setConfirmacao({ status: "sucesso", importadas: dados.importadas, puladas: dados.puladas });
+    setConfirmacao({
+      status: "sucesso",
+      importadas: dados.importadas,
+      puladas: dados.puladas,
+      comErroDeGravacao: dados.comErroDeGravacao ?? 0,
+    });
     toast.success(
       `${dados.importadas} reserva(s) importada(s)`,
       dados.puladas > 0 ? { description: `${dados.puladas} pulada(s) por já existir no banco.` } : undefined
@@ -153,14 +180,14 @@ export function ImportForm() {
         <div className="flex flex-col gap-4">
           <div className="flex items-center justify-between">
             <p className="text-sm text-muted-foreground">
-              {preview.reservas.length} reserva(s) consolidada(s) por localizador em{" "}
+              {preview.reservas.length} reserva(s) consolidada(s) por agência, hotel, localizador, datas e fornecedor em{" "}
               <strong>{preview.arquivoNome}</strong>
             </p>
             <Button
               onClick={confirmarImportacao}
               disabled={
                 confirmacao.status === "enviando" ||
-                preview.reservas.every((reserva) => reserva.jaProcessado)
+                preview.reservas.every((reserva) => reserva.classificacao !== "nova")
               }
             >
               {confirmacao.status === "enviando" ? "Importando e enviando..." : "Importar e enviar reconfirmações"}
@@ -175,8 +202,17 @@ export function ImportForm() {
                 {confirmacao.puladas > 0
                   ? `; ${confirmacao.puladas} pulada(s) por já existir no banco.`
                   : "."}
+                {confirmacao.comErroDeGravacao > 0
+                  ? ` ${confirmacao.comErroDeGravacao} não puderam ser gravada(s) — nada foi enviado para elas.`
+                  : ""}
                 {" "}Reservas sem e-mail de contato ficam com status &quot;E-mail não encontrado&quot; no dashboard.
               </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {preview.avisosGerais.length > 0 ? (
+            <Alert>
+              <AlertDescription>{preview.avisosGerais.join(" ")}</AlertDescription>
             </Alert>
           ) : null}
 
@@ -190,49 +226,60 @@ export function ImportForm() {
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-36">Status</TableHead>
+                  <TableHead className="w-40">Status</TableHead>
                   <TableHead className="w-28">Localizador</TableHead>
-                  <TableHead className="w-64">Hotel</TableHead>
+                  <TableHead className="w-40">Agência</TableHead>
+                  <TableHead className="w-56">Hotel</TableHead>
+                  <TableHead className="w-40">Fornecedor</TableHead>
                   <TableHead className="w-24">Check-in</TableHead>
                   <TableHead className="w-24">Check-out</TableHead>
-                  <TableHead className="w-48">Regime</TableHead>
+                  <TableHead className="w-24">Acomodações</TableHead>
+                  <TableHead className="w-20">Quartos</TableHead>
                   <TableHead>Hóspedes</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {preview.reservas.map((reserva) => (
-                  <TableRow key={`${reserva.localizador}::${reserva.hotelNome}`}>
+                  <TableRow key={reserva.chave}>
                     <TableCell>
-                      {reserva.jaProcessado ? (
-                        <Badge variant="secondary" title={reserva.jaProcessadoEm ?? undefined}>
-                          Já processado
-                          {reserva.jaProcessadoEm
-                            ? ` em ${new Date(reserva.jaProcessadoEm).toLocaleDateString("pt-BR")}`
-                            : ""}
-                        </Badge>
-                      ) : (
-                        <Badge>Novo</Badge>
-                      )}
+                      <Badge
+                        variant={reserva.classificacao === "nova" ? "default" : reserva.classificacao === "invalida" ? "destructive" : "secondary"}
+                        title={reserva.motivo ?? undefined}
+                      >
+                        {ROTULO_CLASSIFICACAO[reserva.classificacao]}
+                      </Badge>
+                      {reserva.classificacao === "nova" && reserva.mesmoLocalizadorOutrosDados ? (
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          Localizador já existe com outros dados
+                        </span>
+                      ) : null}
+                      {reserva.avisos.length > 0 ? (
+                        <span className="mt-1 block text-xs text-muted-foreground" title={reserva.avisos.join("\n")}>
+                          {reserva.avisos.length} aviso(s)
+                        </span>
+                      ) : null}
                     </TableCell>
                     <TableCell className="font-medium">{reserva.localizador}</TableCell>
+                    <TableCell className="truncate" title={reserva.agencia ?? ""}>
+                      {reserva.agencia ?? "—"}
+                    </TableCell>
                     <TableCell className="truncate" title={reserva.hotelNome}>
-                      {reserva.hotelNome}
-                      {!reserva.hotelId ? (
+                      {reserva.hotelNome || "—"}
+                      {reserva.classificacao === "nova" && !reserva.hotelId ? (
                         <span className="ml-1 text-xs text-muted-foreground">
                           (hotel novo — e-mail/país serão buscados automaticamente ao confirmar)
                         </span>
                       ) : null}
                     </TableCell>
+                    <TableCell className="truncate" title={reserva.fornecedor ?? ""}>
+                      {reserva.fornecedor ?? "—"}
+                    </TableCell>
                     <TableCell>{reserva.dataCheckin ?? "—"}</TableCell>
                     <TableCell>{reserva.dataCheckout ?? "—"}</TableCell>
-                    <TableCell className="truncate" title={reserva.regimeAlimentar ?? ""}>
-                      {reserva.regimeAlimentar ?? "—"}
-                    </TableCell>
-                    <TableCell
-                      className="truncate"
-                      title={reserva.hospedes.map((hospede) => hospede.nome).join(", ")}
-                    >
-                      {reserva.hospedes.map((hospede) => hospede.nome).join(", ") || "—"}
+                    <TableCell title={detalheAcomodacoes(reserva)}>{reserva.acomodacoes.length || "—"}</TableCell>
+                    <TableCell>{reserva.quantidadeQuartos || "—"}</TableCell>
+                    <TableCell className="truncate" title={hospedesDoGrupo(reserva)}>
+                      {hospedesDoGrupo(reserva) || "—"}
                     </TableCell>
                   </TableRow>
                 ))}

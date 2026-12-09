@@ -11,6 +11,8 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
 import { escolherEmailElegivel } from "@/features/hotels/contact-eligibility";
+import { carregarReservas } from "@/features/reservations/load";
+import { reservaParaEnvio } from "./dto";
 import { enviarReconfirmacaoInicial } from "./send";
 
 type TypedClient = SupabaseClient<Database>;
@@ -46,17 +48,12 @@ export async function enviarReconfirmacoesPendentes(
 
   const reservationIds = pendentes.map((p) => p.reservation_id).filter((id): id is string => id !== null);
 
-  const { data: reservas, error: erroReservas } = await supabase
-    .schema("reconfirmacao")
-    .from("reservations")
-    .select("id, localizador, localizador_externo, data_checkin, data_checkout, tipo_habitacao, regime_alimentar, fornecedor, hospedes, hotel_id")
-    .in("id", reservationIds);
-  if (erroReservas) throw erroReservas;
+  const reservas = await carregarReservas(supabase, reservationIds);
 
-  for (const reserva of reservas ?? []) {
+  for (const reserva of reservas) {
     resumo.reservasVerificadas += 1;
 
-    if (!reserva.hotel_id) {
+    if (!reserva.hotelId) {
       resumo.semEmailConfirmado += 1;
       continue;
     }
@@ -65,7 +62,7 @@ export async function enviarReconfirmacoesPendentes(
       .schema("reconfirmacao")
       .from("hotels")
       .select("nome, pais, hotel_emails(email, confiabilidade)")
-      .eq("id", reserva.hotel_id)
+      .eq("id", reserva.hotelId)
       .single();
     if (erroHotel || !hotel) {
       resumo.semEmailConfirmado += 1;
@@ -80,25 +77,9 @@ export async function enviarReconfirmacoesPendentes(
       continue;
     }
 
-    const hospedesArray = Array.isArray(reserva.hospedes) ? (reserva.hospedes as { nome?: string }[]) : [];
-
     const resultado = await enviarReconfirmacaoInicial(
       supabase,
-      {
-        id: reserva.id,
-        localizador: reserva.localizador,
-        localizadorExterno: reserva.localizador_externo,
-        dataCheckin: reserva.data_checkin,
-        dataCheckout: reserva.data_checkout,
-        tipoHabitacao: reserva.tipo_habitacao,
-        regimeAlimentar: reserva.regime_alimentar,
-        fornecedor: reserva.fornecedor,
-        hospedes: hospedesArray.map((h) => ({ nome: h.nome ?? "" })),
-        hotelNome: hotel.nome,
-        hotelPais: hotel.pais,
-        hotelId: reserva.hotel_id,
-        destinatario: emailHotel.email,
-      },
+      reservaParaEnvio(reserva, { nome: hotel.nome, pais: hotel.pais }, emailHotel.email),
       userId
     );
 

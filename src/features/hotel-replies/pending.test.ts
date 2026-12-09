@@ -93,3 +93,50 @@ describe("listarReservasAguardandoResposta (M14)", () => {
     expect(pendente.contatosParaOrigem.emailsBroker).toEqual([]);
   });
 });
+
+describe("listarReservasAguardandoResposta — M15 confirmação parcial", () => {
+  function tabelasParcial(statusManual: string | null, confirmacaoParcial = true): Tabelas {
+    const base = tabelasBase([]);
+    const estadoParcial = [
+      { acomodacao: 1, quantidade: 2, reserva_confirmada: "SIM", regime_alimentar_confirmado: "INDEFINIDO", quartos_confirmados: 1, numeros_confirmacao: ["HCN-1"], situacao: "PARCIAL" },
+    ];
+    return {
+      ...base,
+      audit_status: [{ reservation_id: "res-1", last_email_send_id: "send-2", status: "REVISAR", confirmacao_parcial: confirmacaoParcial }],
+      email_sends: [
+        ...base.email_sends,
+        { ...base.email_sends[0], id: "send-2", created_at: "2026-10-05T10:00:00Z" },
+      ],
+      reservations: [{ ...base.reservations[0], status_manual: statusManual }],
+      reservation_rooms: [
+        { reservation_id: "res-1", ordem: 1, localizador_externo: "EXT-1", categoria: "Standard", regime_alimentar: "BB", hospedes: [{ nome: "Hóspede Fictício" }], quantidade_habitacoes: 2, adultos: 2, criancas: 0, bebes: 0, legado: false },
+      ],
+      // Estado mais recente está numa resposta vinculada ao PRIMEIRO envio
+      // (ex. resposta do broker gravada contra o envio do hotel): deve ser
+      // usado mesmo assim — o estado é da reserva, não do envio.
+      hotel_replies: [
+        { email_send_id: "send-1", recebido_em: "2026-10-04T10:00:00Z", created_at: "2026-10-04T10:00:00Z", confirmacoes_acomodacoes: estadoParcial },
+        { email_send_id: "send-1", recebido_em: "2026-10-02T10:00:00Z", created_at: "2026-10-02T10:00:00Z", confirmacoes_acomodacoes: [] },
+        { email_send_id: "send-2", recebido_em: "2026-10-06T10:00:00Z", created_at: "2026-10-06T10:00:00Z", confirmacoes_acomodacoes: null },
+      ],
+    };
+  }
+
+  it("REVISAR com confirmação parcial e sem status manual continua sendo lida, com o estado acumulado mais recente da reserva", async () => {
+    const { fake } = montarSupabaseQueryFake(tabelasParcial(null));
+    const [pendente] = await listarReservasAguardandoResposta(fake, 25);
+    expect(pendente.reservationId).toBe("res-1");
+    expect(pendente.estadoAcomodacoes?.[0]).toMatchObject({ quartos_confirmados: 1, situacao: "PARCIAL", numeros_confirmacao: ["HCN-1"] });
+    expect(pendente.dadosParaIA.confirmacoesRegistradas).toContain("1 de 2 quarto(s) confirmado(s)");
+  });
+
+  it("REVISAR parcial com status manual não é lida", async () => {
+    const { fake } = montarSupabaseQueryFake(tabelasParcial("CONFIRMADA"));
+    expect(await listarReservasAguardandoResposta(fake, 25)).toEqual([]);
+  });
+
+  it("REVISAR sem confirmação parcial não é lida", async () => {
+    const { fake } = montarSupabaseQueryFake(tabelasParcial(null, false));
+    expect(await listarReservasAguardandoResposta(fake, 25)).toEqual([]);
+  });
+});

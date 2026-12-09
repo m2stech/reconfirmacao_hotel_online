@@ -44,6 +44,9 @@ export type ReservaElegivelParaCobranca = {
   graphMessageId: string | null;
   internetMessageId: string | null;
   localizador: string;
+  /** M15: check-in/check-out (yyyy-mm-dd), para diferenciar reservas com o mesmo localizador. */
+  dataCheckin?: string | null;
+  dataCheckout?: string | null;
   tentativas: number;
   createdByEnvioOriginal: string | null;
 };
@@ -185,7 +188,7 @@ async function hidratarCandidatas(
   const { data: reservas, error: erroReservas } = await supabase
     .schema("reconfirmacao")
     .from("reservations")
-    .select("id, localizador, hotel_id, hotels(pais)")
+    .select("id, localizador, data_checkin, data_checkout, hotel_id, hotels(pais)")
     .in("id", reservationIds);
   if (erroReservas) throw erroReservas;
 
@@ -227,6 +230,8 @@ async function hidratarCandidatas(
         graphMessageId: envio.graph_message_id,
         internetMessageId: envio.internet_message_id,
         localizador: reserva.localizador,
+        dataCheckin: reserva.data_checkin ?? null,
+        dataCheckout: reserva.data_checkout ?? null,
         tentativas: candidata.cobranca_tentativas ?? 0,
         createdByEnvioOriginal: envio.created_by,
       },

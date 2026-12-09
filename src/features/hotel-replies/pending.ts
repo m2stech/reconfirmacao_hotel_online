@@ -1,8 +1,11 @@
+import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
 import type { DadosReservaParaIA } from "@/lib/openai/client";
 import type { EnvioParaBuscaDeResposta } from "@/lib/graph/read-mail";
 import type { ContatosParaOrigem } from "./origin";
+import { carregarReservas, ehMultiacomodacao } from "@/features/reservations/load";
+import { descreverEstadoParaIA, lerEstadoAcumulado, type AcomodacaoParaIA, type EstadoAcomodacao } from "./acomodacoes";
 
 type TypedClient = SupabaseClient<Database>;
 
@@ -21,13 +24,22 @@ export type ReservaPendenteDeResposta = {
   contatosParaOrigem: ContatosParaOrigem;
   dadosParaIA: DadosReservaParaIA;
   createdByEnvioOriginal: string | null;
+  /**
+   * M15: estado acumulado MAIS RECENTE das confirmações por acomodação da
+   * reserva (última resposta da reserva que o tenha, em qualquer envio
+   * dela). null = reserva de 1 acomodação/1 quarto ou legada.
+   */
+  estadoAcomodacoes: EstadoAcomodacao[] | null;
 };
 
 /**
- * Reservas com último envio concluído (`status = 'enviado'`) e ainda sem
- * resposta registrada (`status` da view `audit_status` = AGUARDANDO_RESPOSTA
- * — PRD/Milestone 2). Usado pelo job de leitura periódica (Milestone 10)
- * para saber quais conversas checar no Graph.
+ * Reservas cuja conversa deve ser lida pelo job (Milestone 10):
+ * - `AGUARDANDO_RESPOSTA` (último envio concluído e ainda sem resposta); e
+ * - M15: `REVISAR` com confirmação PARCIAL (alguma acomodação/quarto
+ *   confirmado e outro ainda pendente) e sem status manual — a confirmação
+ *   do restante pode chegar depois e precisa ser lida. Status manual tira a
+ *   reserva da leitura (decisão do consultor prevalece).
+ * A cobrança automática continua só para AGUARDANDO_RESPOSTA (collection).
  *
  * `limite` existe para o job processar em lotes pequenos por disparo (nunca
  * um loop ilimitado numa única execução de Cron Job).
@@ -45,18 +57,51 @@ export async function listarReservasAguardandoResposta(
 ): Promise<ReservaPendenteDeResposta[]> {
   if (opcoes.somenteReservationIds && opcoes.somenteReservationIds.length === 0) return [];
 
-  let query = supabase
+  let queryAguardando = supabase
     .schema("reconfirmacao")
     .from("audit_status")
     .select("reservation_id, last_email_send_id")
     .eq("status", "AGUARDANDO_RESPOSTA")
     .not("last_email_send_id", "is", null);
-  if (opcoes.somenteReservationIds) query = query.in("reservation_id", [...opcoes.somenteReservationIds]);
-
-  const { data: pendentes, error: erroAudit } = await query.limit(limite);
-
+  if (opcoes.somenteReservationIds) queryAguardando = queryAguardando.in("reservation_id", [...opcoes.somenteReservationIds]);
+  const { data: aguardando, error: erroAudit } = await queryAguardando.limit(limite);
   if (erroAudit) throw erroAudit;
-  if (!pendentes || pendentes.length === 0) return [];
+
+  let pendentes = [...(aguardando ?? [])];
+  const vagas = limite - pendentes.length;
+  if (vagas > 0) {
+    let queryParciais = supabase
+      .schema("reconfirmacao")
+      .from("audit_status")
+      .select("reservation_id, last_email_send_id")
+      .eq("status", "REVISAR")
+      .eq("confirmacao_parcial", true)
+      .not("last_email_send_id", "is", null);
+    if (opcoes.somenteReservationIds) queryParciais = queryParciais.in("reservation_id", [...opcoes.somenteReservationIds]);
+    // Lê com folga (status manual é filtrado depois e não deve consumir as
+    // vagas) e pelo envio mais antigo primeiro, para não repetir sempre o
+    // mesmo subconjunto.
+    const { data: parciais, error: erroParciais } = await queryParciais
+      .order("last_email_send_at", { ascending: true })
+      .limit(vagas * 4);
+    if (erroParciais) throw erroParciais;
+
+    const idsParciais = (parciais ?? []).map((p) => p.reservation_id).filter((id): id is string => id !== null);
+    if (idsParciais.length > 0) {
+      const { data: manuais, error: erroManuais } = await supabase
+        .schema("reconfirmacao")
+        .from("reservations")
+        .select("id, status_manual")
+        .in("id", idsParciais);
+      if (erroManuais) throw erroManuais;
+      const semStatusManual = new Set((manuais ?? []).filter((r) => r.status_manual == null).map((r) => r.id));
+      pendentes = [
+        ...pendentes,
+        ...(parciais ?? []).filter((p) => p.reservation_id && semStatusManual.has(p.reservation_id)).slice(0, vagas),
+      ];
+    }
+  }
+  if (pendentes.length === 0) return [];
 
   const emailSendIds = pendentes.map((p) => p.last_email_send_id).filter((id): id is string => id !== null);
 
@@ -68,23 +113,13 @@ export async function listarReservasAguardandoResposta(
   if (erroEnvios) throw erroEnvios;
 
   const reservationIds = (envios ?? []).map((e) => e.reservation_id);
-  const { data: reservas, error: erroReservas } = await supabase
-    .schema("reconfirmacao")
-    .from("reservations")
-    .select("id, localizador, data_checkin, data_checkout, regime_alimentar, fornecedor, hospedes, hotel_id")
-    .in("id", reservationIds);
-  if (erroReservas) throw erroReservas;
-
-  const hotelIds = (reservas ?? []).map((r) => r.hotel_id).filter((id): id is string => id !== null);
-  const { data: hoteis, error: erroHoteis } = await supabase
-    .schema("reconfirmacao")
-    .from("hotels")
-    .select("id, nome")
-    .in("id", hotelIds);
-  if (erroHoteis) throw erroHoteis;
-
-  const reservasPorId = new Map((reservas ?? []).map((r) => [r.id, r]));
-  const hoteisPorId = new Map((hoteis ?? []).map((h) => [h.id, h]));
+  const reservasCarregadas = await carregarReservas(supabase, reservationIds);
+  const reservasPorId = new Map(reservasCarregadas.map((r) => [r.id, r]));
+  const hotelIds = reservasCarregadas.map((r) => r.hotelId).filter((id): id is string => id !== null);
+  const estadoPorReserva = await carregarEstadosAcumulados(
+    supabase,
+    reservasCarregadas.filter((r) => ehMultiacomodacao(r.acomodacoes)).map((r) => r.id)
+  );
 
   // Último envio ao broker de cada reserva (se houver) — "Enviar para
   // Broker" é uma ação manual e repetível do consultor (ver
@@ -128,8 +163,6 @@ export async function listarReservasAguardandoResposta(
   for (const envio of envios ?? []) {
     const reserva = reservasPorId.get(envio.reservation_id);
     if (!reserva) continue;
-    const hotel = reserva.hotel_id ? hoteisPorId.get(reserva.hotel_id) : undefined;
-    const hospedesArray = Array.isArray(reserva.hospedes) ? (reserva.hospedes as { nome?: string }[]) : [];
 
     const envios_: EnvioParaBuscaDeResposta[] = [
       {
@@ -165,11 +198,22 @@ export async function listarReservasAguardandoResposta(
         : envioBroker.brokers
       : null;
     const contatosParaOrigem: ContatosParaOrigem = {
-      emailsHotel: reserva.hotel_id ? emailsPorHotel.get(reserva.hotel_id) ?? [] : [],
+      emailsHotel: reserva.hotelId ? emailsPorHotel.get(reserva.hotelId) ?? [] : [],
       emailsBroker: envioBroker
         ? [envioBroker.destinatario, ...(brokerCadastro?.email ? [brokerCadastro.email] : [])]
         : [],
     };
+
+    const multi = ehMultiacomodacao(reserva.acomodacoes);
+    const acomodacoesParaIA: AcomodacaoParaIA[] = reserva.acomodacoes.map((a) => ({
+      acomodacao: a.ordem,
+      localizadorExterno: a.localizadorExterno,
+      categoria: a.categoria,
+      regimeAlimentar: a.regimeAlimentar,
+      hospedes: a.hospedes.map((h) => h.nome),
+      quantidadeHabitacoes: a.quantidadeHabitacoes,
+    }));
+    const estadoAcomodacoes = multi ? lerEstadoAcumulado(estadoPorReserva.get(reserva.id) ?? null, acomodacoesParaIA) : null;
 
     resultado.push({
       emailSendId: envio.id,
@@ -177,17 +221,66 @@ export async function listarReservasAguardandoResposta(
       createdByEnvioOriginal: envio.created_by,
       envios: envios_,
       contatosParaOrigem,
+      estadoAcomodacoes,
       dadosParaIA: {
-        hotel: hotel?.nome ?? "",
+        hotel: reserva.hotelNome ?? "",
         localizador: reserva.localizador,
-        hospedes: hospedesArray.map((h) => h.nome ?? "").join(", "),
-        dataCheckin: reserva.data_checkin ?? "",
-        dataCheckout: reserva.data_checkout ?? "",
-        regimeAlimentar: reserva.regime_alimentar ?? "",
+        hospedes: reserva.hospedes.map((h) => h.nome).join(", "),
+        dataCheckin: reserva.dataCheckin ?? "",
+        dataCheckout: reserva.dataCheckout ?? "",
+        regimeAlimentar: reserva.regimeAlimentar ?? "",
         fornecedor: reserva.fornecedor ?? "",
+        agencia: reserva.agencia,
+        acomodacoes: acomodacoesParaIA,
+        confirmacoesRegistradas:
+          estadoAcomodacoes && estadoAcomodacoes.some((e) => e.situacao !== "PENDENTE")
+            ? descreverEstadoParaIA(estadoAcomodacoes)
+            : null,
       },
     });
   }
 
+  return resultado;
+}
+
+/**
+ * Estado acumulado mais recente por reserva: `confirmacoes_acomodacoes` da
+ * última resposta (por `recebido_em`) entre TODOS os envios da reserva —
+ * não só o último envio (novos envios, reenvios e respostas do broker
+ * preservam o que já foi confirmado).
+ */
+export async function carregarEstadosAcumulados(
+  supabase: TypedClient,
+  reservationIds: readonly string[]
+): Promise<Map<string, unknown>> {
+  const resultado = new Map<string, unknown>();
+  if (reservationIds.length === 0) return resultado;
+
+  const { data: todosEnvios, error: erroTodosEnvios } = await supabase
+    .schema("reconfirmacao")
+    .from("email_sends")
+    .select("id, reservation_id")
+    .in("reservation_id", [...reservationIds]);
+  if (erroTodosEnvios) throw erroTodosEnvios;
+  const reservaPorEnvio = new Map((todosEnvios ?? []).map((e) => [e.id, e.reservation_id]));
+  if (reservaPorEnvio.size === 0) return resultado;
+
+  const { data: respostas, error: erroRespostas } = await supabase
+    .schema("reconfirmacao")
+    .from("hotel_replies")
+    .select("email_send_id, recebido_em, created_at, confirmacoes_acomodacoes")
+    .in("email_send_id", [...reservaPorEnvio.keys()])
+    .not("confirmacoes_acomodacoes", "is", null)
+    // Mesma ordem da view audit_status: a resposta GRAVADA por último
+    // (created_at) é a ponta da cadeia de acúmulo, mesmo que tenha sido
+    // recebida antes de outra (ex. reprocessada após falha transitória).
+    .order("created_at", { ascending: false })
+    .order("recebido_em", { ascending: false });
+  if (erroRespostas) throw erroRespostas;
+
+  for (const resposta of respostas ?? []) {
+    const reservationId = reservaPorEnvio.get(resposta.email_send_id);
+    if (reservationId && !resultado.has(reservationId)) resultado.set(reservationId, resposta.confirmacoes_acomodacoes);
+  }
   return resultado;
 }

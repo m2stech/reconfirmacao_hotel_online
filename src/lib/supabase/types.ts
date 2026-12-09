@@ -708,6 +708,7 @@ export type Database = {
           assunto: string | null
           broker_send_id: string | null
           confianca: number | null
+          confirmacoes_acomodacoes: Json | null
           corpo_texto: string
           created_at: string
           divergencias: string | null
@@ -733,6 +734,7 @@ export type Database = {
           assunto?: string | null
           broker_send_id?: string | null
           confianca?: number | null
+          confirmacoes_acomodacoes?: Json | null
           corpo_texto: string
           created_at?: string
           divergencias?: string | null
@@ -758,6 +760,7 @@ export type Database = {
           assunto?: string | null
           broker_send_id?: string | null
           confianca?: number | null
+          confirmacoes_acomodacoes?: Json | null
           corpo_texto?: string
           created_at?: string
           divergencias?: string | null
@@ -896,14 +899,80 @@ export type Database = {
           },
         ]
       }
+      reservation_rooms: {
+        Row: {
+          adultos: number | null
+          bebes: number | null
+          categoria: string | null
+          created_at: string
+          criancas: number | null
+          hospedes: Json
+          id: string
+          legado: boolean
+          localizador_externo: string | null
+          ordem: number
+          quantidade_habitacoes: number | null
+          regime_alimentar: string | null
+          reservation_id: string
+        }
+        Insert: {
+          adultos?: number | null
+          bebes?: number | null
+          categoria?: string | null
+          created_at?: string
+          criancas?: number | null
+          hospedes?: Json
+          id?: string
+          legado?: boolean
+          localizador_externo?: string | null
+          ordem: number
+          quantidade_habitacoes?: number | null
+          regime_alimentar?: string | null
+          reservation_id: string
+        }
+        Update: {
+          adultos?: number | null
+          bebes?: number | null
+          categoria?: string | null
+          created_at?: string
+          criancas?: number | null
+          hospedes?: Json
+          id?: string
+          legado?: boolean
+          localizador_externo?: string | null
+          ordem?: number
+          quantidade_habitacoes?: number | null
+          regime_alimentar?: string | null
+          reservation_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "reservation_rooms_reservation_id_fkey"
+            columns: ["reservation_id"]
+            isOneToOne: false
+            referencedRelation: "audit_status"
+            referencedColumns: ["reservation_id"]
+          },
+          {
+            foreignKeyName: "reservation_rooms_reservation_id_fkey"
+            columns: ["reservation_id"]
+            isOneToOne: false
+            referencedRelation: "reservations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       reservations: {
         Row: {
+          agencia: string | null
+          assinatura_identidade: string | null
           auditoria_atualizada_em: string | null
           auditoria_atualizada_por: string | null
           cobranca_tentativas: number
           cobranca_ultima_em: string | null
           created_at: string
           created_by: string | null
+          identidade_versao: number | null
           data_checkin: string | null
           data_checkout: string | null
           fornecedor: string | null
@@ -924,12 +993,15 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          agencia?: string | null
+          assinatura_identidade?: string | null
           auditoria_atualizada_em?: string | null
           auditoria_atualizada_por?: string | null
           cobranca_tentativas?: number
           cobranca_ultima_em?: string | null
           created_at?: string
           created_by?: string | null
+          identidade_versao?: number | null
           data_checkin?: string | null
           data_checkout?: string | null
           fornecedor?: string | null
@@ -950,12 +1022,15 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          agencia?: string | null
+          assinatura_identidade?: string | null
           auditoria_atualizada_em?: string | null
           auditoria_atualizada_por?: string | null
           cobranca_tentativas?: number
           cobranca_ultima_em?: string | null
           created_at?: string
           created_by?: string | null
+          identidade_versao?: number | null
           data_checkin?: string | null
           data_checkout?: string | null
           fornecedor?: string | null
@@ -985,6 +1060,48 @@ export type Database = {
           },
         ]
       }
+      respostas_ambiguas: {
+        Row: {
+          assunto: string | null
+          candidatas: Json
+          created_at: string
+          graph_conversation_id: string | null
+          graph_message_id: string | null
+          id: string
+          internet_message_id: string
+          recebido_em: string | null
+          remetente_email: string | null
+          situacao: string
+          updated_at: string
+        }
+        Insert: {
+          assunto?: string | null
+          candidatas: Json
+          created_at?: string
+          graph_conversation_id?: string | null
+          graph_message_id?: string | null
+          id?: string
+          internet_message_id: string
+          recebido_em?: string | null
+          remetente_email?: string | null
+          situacao?: string
+          updated_at?: string
+        }
+        Update: {
+          assunto?: string | null
+          candidatas?: Json
+          created_at?: string
+          graph_conversation_id?: string | null
+          graph_message_id?: string | null
+          id?: string
+          internet_message_id?: string
+          recebido_em?: string | null
+          remetente_email?: string | null
+          situacao?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       audit_log_detalhado: {
@@ -1003,13 +1120,16 @@ export type Database = {
       }
       audit_status: {
         Row: {
+          agencia: string | null
           auditoria_atualizada_em: string | null
           auditoria_atualizada_por: string | null
           cobranca_tentativas: number | null
           cobranca_ultima_em: string | null
+          confirmacao_parcial: boolean | null
           data_checkin: string | null
           data_checkout: string | null
           first_email_send_at: string | null
+          fornecedor: string | null
           hotel_id: string | null
           hotel_nome: string | null
           last_email_send_at: string | null
@@ -1021,6 +1141,8 @@ export type Database = {
           last_hotel_reply_id: string | null
           localizador: string | null
           pagamento_manual: string | null
+          qtd_acomodacoes: number | null
+          qtd_quartos: number | null
           regime_alimentar_confirmado: boolean | null
           reserva_confirmada: boolean | null
           reservation_id: string | null
@@ -1039,8 +1161,26 @@ export type Database = {
       }
     }
     Functions: {
+      assinatura_reserva: {
+        Args: { p_acomodacoes: Json; p_reserva: Json }
+        Returns: string
+      }
+      canonico_reserva: {
+        Args: { p_acomodacoes: Json; p_reserva: Json }
+        Returns: Json
+      }
+      classificar_reservas: { Args: { p_grupos: Json }; Returns: Json }
+      importar_reserva: {
+        Args: { p_acomodacoes: Json; p_reserva: Json }
+        Returns: Json
+      }
       is_active_admin: { Args: never; Returns: boolean }
       is_active_authenticated_user: { Args: never; Returns: boolean }
+      normalizar_texto: { Args: { p_valor: string }; Returns: string }
+      validar_reserva_importacao: {
+        Args: { p_acomodacoes: Json; p_reserva: Json }
+        Returns: string
+      }
     }
     Enums: {
       audit_status_manual:

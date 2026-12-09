@@ -80,3 +80,47 @@ describe("montarCorpoHtml", () => {
     expect(corpo).toContain("9QGJZN");
   });
 });
+
+describe("M15 — acomodações no corpo do e-mail", () => {
+  const acomodacao = (n: number, quartos: number | null, hospedes: string[]) => ({
+    localizadorExterno: `EXT-${n}`,
+    categoria: n === 1 ? "Standard Duplo" : "Suite Fictícia",
+    regimeAlimentar: "Café da manhã",
+    hospedes: hospedes.map((nome) => ({ nome })),
+    quantidadeHabitacoes: quartos,
+  });
+
+  it.each(["Brasil", "Argentina", "China"])(
+    "1 acomodação com 1 quarto (ou legada) mantém o corpo anterior ao M15 — %s",
+    (pais) => {
+      const simples = montarCorpoHtml({ ...dadosBase, pais });
+      expect(simples).toMatchSnapshot();
+      const comUmaAcomodacao = { ...dadosBase, pais, acomodacoes: [acomodacao(1, 1, ["Hóspede Fictício Um", "Hóspede Fictício Dois"])] };
+      expect(montarCorpoHtml(comUmaAcomodacao)).toBe(simples);
+      expect(montarCorpoHtml({ ...comUmaAcomodacao, acomodacoes: [acomodacao(1, null, ["Hóspede Fictício Um"])] })).toBe(simples);
+      expect(montarAssunto(comUmaAcomodacao)).toBe(montarAssunto({ ...dadosBase, pais }));
+    }
+  );
+
+  it.each(["Brasil", "Argentina", "China"])("várias acomodações e Habs = 2: um bloco por acomodação — %s", (pais) => {
+    const dados = {
+      ...dadosBase,
+      pais,
+      acomodacoes: [acomodacao(1, 2, ["Hóspede Fictício Um", "Hóspede Fictício Dois"]), acomodacao(2, 1, ["Hóspede Fictício Três"])],
+    };
+    const html = montarCorpoHtml(dados);
+    expect(html).toMatchSnapshot();
+    expect(html).toContain("EXT-1");
+    expect(html).toContain("EXT-2");
+    expect(html).toContain("Suite Fictícia");
+    expect(html).toContain("Hóspede Fictício Três");
+    // Assunto inalterado (decisão do responsável).
+    expect(montarAssunto(dados)).toBe(montarAssunto({ ...dadosBase, pais }));
+  });
+
+  it("Habs = 2 informa a quantidade e que a distribuição não é conhecida", () => {
+    const html = montarCorpoHtml({ ...dadosBase, acomodacoes: [acomodacao(1, 2, ["Hóspede Fictício Um", "Hóspede Fictício Dois"])] });
+    expect(html).toContain("Quantidade de quartos:</strong> 2");
+    expect(html).toContain("distribuição entre os quartos não informada");
+  });
+});

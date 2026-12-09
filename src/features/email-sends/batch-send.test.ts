@@ -27,6 +27,18 @@ function montarSupabaseFake(tabelas: TabelaMock) {
               }),
             };
           }
+          if (tabela === "reservation_rooms") {
+            return {
+              select: () => {
+                const consulta = {
+                  in: () => consulta,
+                  order: () => consulta,
+                  range: () => Promise.resolve({ data: [], error: null }),
+                };
+                return consulta;
+              },
+            };
+          }
           if (tabela === "hotels") {
             return {
               select: () => ({

@@ -22,8 +22,11 @@ export const SCHEMA_INTERPRETACAO = {
         properties: {
           hospede: { type: "string" },
           numero_confirmacao: { type: "string" },
+          // M15: acomodação (número do bloco ACOMODAÇÕES) a que o número se
+          // refere; null quando não houver o bloco ou não for possível determinar.
+          acomodacao: { type: ["integer", "null"] },
         },
-        required: ["hospede", "numero_confirmacao"],
+        required: ["hospede", "numero_confirmacao", "acomodacao"],
         additionalProperties: false,
       },
     },
@@ -50,6 +53,25 @@ export const SCHEMA_INTERPRETACAO = {
     pendencia: { type: ["string", "null"] },
     resumo_resposta: { type: "string" },
     confianca: { type: "number", minimum: 0, maximum: 1 },
+    // M15: confirmação por acomodação — só preenchido quando DADOS DA RESERVA
+    // traz o bloco ACOMODAÇÕES (reserva com várias acomodações ou acomodação
+    // com mais de um quarto); vazio nos demais casos. Validado de forma
+    // determinística depois (features/hotel-replies/acomodacoes.ts).
+    acomodacoes: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          acomodacao: { type: "integer" },
+          reserva_confirmada: { type: "string", enum: ["SIM", "NAO", "INDEFINIDO"] },
+          regime_alimentar_confirmado: { type: "string", enum: ["SIM", "NAO", "INDEFINIDO"] },
+          quartos_confirmados: { type: ["integer", "null"] },
+          numeros_confirmacao: { type: "array", items: { type: "string" } },
+        },
+        required: ["acomodacao", "reserva_confirmada", "regime_alimentar_confirmado", "quartos_confirmados", "numeros_confirmacao"],
+        additionalProperties: false,
+      },
+    },
   },
   required: [
     "reserva_confirmada",
@@ -64,6 +86,7 @@ export const SCHEMA_INTERPRETACAO = {
     "pendencia",
     "resumo_resposta",
     "confianca",
+    "acomodacoes",
   ],
   additionalProperties: false,
 } as const;
@@ -82,6 +105,16 @@ export type TipoPendencia =
 export type ConfirmacaoMultipla = {
   hospede: string;
   numero_confirmacao: string;
+  /** M15: número da acomodação; ausente em registros/fixtures anteriores ao M15. */
+  acomodacao?: number | null;
+};
+
+export type AcomodacaoInterpretadaIA = {
+  acomodacao: number;
+  reserva_confirmada: ReservaConfirmada;
+  regime_alimentar_confirmado: ReservaConfirmada;
+  quartos_confirmados: number | null;
+  numeros_confirmacao: string[];
 };
 
 export type InterpretacaoResposta = {
@@ -97,4 +130,6 @@ export type InterpretacaoResposta = {
   pendencia: string | null;
   resumo_resposta: string;
   confianca: number;
+  /** M15 — ausente na interpretação por regex/mensagem automática. */
+  acomodacoes?: AcomodacaoInterpretadaIA[];
 };
