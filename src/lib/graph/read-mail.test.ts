@@ -27,6 +27,7 @@ function envioBase(overrides: Partial<EnvioParaBuscaDeResposta> = {}): EnvioPara
     assunto: "Confirmação de reserva - Hotel Teste - Checkin: 10/12/2026",
     localizador: "9QGJZN",
     dataEnvio: "2026-10-01T10:00:00Z",
+    origem: "hotel",
     ...overrides,
   };
 }
@@ -202,5 +203,56 @@ describe("buscarMensagensDaConversa", () => {
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
     expect(resultado.map((m) => m.id)).toEqual(["msg-1", "msg-2"]);
+  });
+
+  describe("M14 RF03 — metadados e critério de correspondência", () => {
+    it("captura nome de exibição do remetente e indica correspondência por conversationId", async () => {
+      vi.stubGlobal(
+        "fetch",
+        mockGraphFetch([mensagemBruta({ from: { emailAddress: { address: "Reservas@Hotel.test", name: "  Reservas Hotel Fictício " } } })])
+      );
+      const { buscarMensagensDaConversa } = await import("./read-mail");
+
+      const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
+      expect(mensagem.remetente).toBe("reservas@hotel.test");
+      expect(mensagem.remetenteNome).toBe("Reservas Hotel Fictício");
+      expect(mensagem.subject).toBe("Re: Reconfirmação 9QGJZN");
+      expect(mensagem.criterioCorrespondencia).toBe("conversa");
+    });
+
+    it("nome de exibição ausente vira null (nunca inventado)", async () => {
+      vi.stubGlobal("fetch", mockGraphFetch([mensagemBruta()]));
+      const { buscarMensagensDaConversa } = await import("./read-mail");
+
+      const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
+      expect(mensagem.remetenteNome).toBeNull();
+    });
+
+    it("indica correspondência por cabeçalho (In-Reply-To) quando o conversationId não bate", async () => {
+      vi.stubGlobal(
+        "fetch",
+        mockGraphFetch([
+          mensagemBruta({
+            conversationId: "conv-helpdesk",
+            internetMessageHeaders: [{ name: "In-Reply-To", value: "<envio-original@snow.test>" }],
+          }),
+        ])
+      );
+      const { buscarMensagensDaConversa } = await import("./read-mail");
+
+      const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
+      expect(mensagem.criterioCorrespondencia).toBe("cabecalho");
+    });
+
+    it("indica correspondência só por assunto (inclusive com prefixo de ticket #123)", async () => {
+      vi.stubGlobal(
+        "fetch",
+        mockGraphFetch([mensagemBruta({ conversationId: "conv-ticket", subject: "#62812466 RE: Confirmação de reserva - Hotel Teste - Checkin: 10/12/2026" })])
+      );
+      const { buscarMensagensDaConversa } = await import("./read-mail");
+
+      const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
+      expect(mensagem.criterioCorrespondencia).toBe("assunto");
+    });
   });
 });

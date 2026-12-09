@@ -48,6 +48,10 @@ Enquanto esse app registration não está configurado, `.env` aponta `MS_GRAPH_A
 - **Deduplicação por hotel + localizador**: antes de processar upload, checar se aquele localizador já foi enviado; se sim, pular e reportar ao consultor, nunca reenviar silenciosamente.
 - **País e e-mail do hotel resolvidos automaticamente** via Tavily (uma única chamada por hotel novo, resolvendo os dois campos juntos) — nunca pedir ao consultor para colar o xlsx numa LLM de chat externa (processo manual do sistema antigo, que deixa de existir).
 - Multilíngue: corpo do e-mail em PT/ES/EN conforme país do hóspede — preservar essa lógica ao portar do sistema de referência.
+- **E-mail `obsoleto` nunca é destinatário** (M14). Todo envio novo ao hotel passa pelo chokepoint `executarEnvioEregistrar` (`src/features/email-sends/send.ts`), que relê a classificação em `hotel_emails` antes do Graph; fluxos que usam `responderHotel` direto (resposta na thread, cobrança) chamam `verificarDestinatarioElegivel` (`src/features/hotels/contact-eligibility.ts`). Nunca escolha destinatário com `?? emails[0]` — use `escolherEmailElegivel`.
+- **Envio bem-sucedido ao broker suspende a cobrança automática ao hotel** (M14), via `src/features/brokers/cobranca-suspensa.ts` — nunca via status manual (o status manual tira a reserva da leitura de respostas). A última verificação fica imediatamente antes da chamada ao Graph.
+- **Origem de resposta (`hotel_replies.origem`) se determina por vínculo** (conversa/cabeçalhos/assunto, `src/features/hotel-replies/origin.ts`), nunca só por domínio do remetente e nunca por IA. `NULL` = registro anterior ao M14; `indeterminada` = avaliado sem evidência suficiente.
+- **Recriar `audit_status`** sempre a partir de `pg_get_viewdef` (definição viva), guardando a definição anterior em `supabase/rollback/`.
 
 ## Testes: nunca efeito colateral real (ver PRD §7)
 

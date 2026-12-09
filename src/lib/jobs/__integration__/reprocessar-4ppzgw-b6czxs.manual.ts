@@ -63,6 +63,7 @@ const CASOS: Caso[] = [
       assunto: "Reservation confirmation - Grand Palladium Imbassaí Resort & Spa - All Inclusive - Checkin: 18/11/2026",
       localizador: "4PPZGW",
       dataEnvio: "2026-11-09T18:47:04.549234+00:00",
+      origem: "hotel",
     },
     reserva: {
       hotel: "Grand Palladium Imbassaí Resort & Spa - All Inclusive",
@@ -87,6 +88,7 @@ const CASOS: Caso[] = [
       assunto: "Reservation confirmation - NH Collection Amsterdam Barbizon Palace - Checkin: 19/11/2026",
       localizador: "B6CZXS",
       dataEnvio: "2026-11-09T18:16:05.081585+00:00",
+      origem: "hotel",
     },
     reserva: {
       hotel: "NH Collection Amsterdam Barbizon Palace",

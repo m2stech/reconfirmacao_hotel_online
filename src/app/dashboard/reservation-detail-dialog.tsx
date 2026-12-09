@@ -418,6 +418,20 @@ export function ReservationDetailDialog({
               {enviosBroker.length > 0 ? (
                 <div className="mb-2 flex flex-col gap-2">
                   <h4 className="text-xs font-medium text-muted-foreground">Envios ao Broker</h4>
+                  {(() => {
+                    // M14 RF01: envio bem-sucedido ao broker suspende as
+                    // cobranças automáticas ao hotel (a leitura de respostas
+                    // continua). Só informativo — a regra é aplicada no job.
+                    const primeiroEnviado = [...enviosBroker]
+                      .filter((e) => e.status === "enviado")
+                      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())[0];
+                    return primeiroEnviado ? (
+                      <p className="text-xs text-muted-foreground">
+                        Cobranças automáticas ao hotel suspensas — enviado ao broker em{" "}
+                        {new Date(primeiroEnviado.created_at).toLocaleDateString("pt-BR")}.
+                      </p>
+                    ) : null;
+                  })()}
                   {[...enviosBroker]
                     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
                     .map((envioBroker) => (

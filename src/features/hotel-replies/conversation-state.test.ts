@@ -24,6 +24,11 @@ function respostaBase(overrides: Partial<HotelReplyRow> = {}): HotelReplyRow {
     openai_tokens_output: null,
     openai_custo_usd: null,
     created_at: "2026-10-01T10:00:00Z",
+    remetente_email: null,
+    remetente_nome: null,
+    assunto: null,
+    origem: null,
+    broker_send_id: null,
     ...overrides,
   };
 }

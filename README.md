@@ -27,3 +27,7 @@ de chaves esperadas.
 Projeto Supabase **compartilhado** com o TripQuote. As tabelas deste sistema
 vivem isoladas no schema `reconfirmacao` (nunca em `public`). Migrations em
 `supabase/migrations/`.
+Snapshots de rollback (ex. definição anterior de uma view recriada) ficam em
+`supabase/rollback/` e nunca são aplicados automaticamente. Migrations são
+aplicadas via Supabase Management API (o histórico do CLI diverge do estado
+real do projeto compartilhado) — `supabase db push` não é seguro aqui.

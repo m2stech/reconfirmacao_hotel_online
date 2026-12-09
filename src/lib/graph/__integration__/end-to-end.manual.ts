@@ -79,6 +79,7 @@ async function main() {
       hospedes: reserva.hospedes as { nome: string }[],
       hotelNome: hotel.nome,
       hotelPais: hotel.pais,
+      hotelId: hotel.id,
       destinatario: destinatarioTeste,
     },
     process.env.TESTE_PROFILE_ID! // ator de teste — precisa ser um id real de public.profiles (FK de audit_log/email_sends.created_by)

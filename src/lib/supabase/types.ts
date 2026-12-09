@@ -705,6 +705,8 @@ export type Database = {
       }
       hotel_replies: {
         Row: {
+          assunto: string | null
+          broker_send_id: string | null
           confianca: number | null
           corpo_texto: string
           created_at: string
@@ -717,14 +719,19 @@ export type Database = {
           openai_custo_usd: number | null
           openai_tokens_input: number | null
           openai_tokens_output: number | null
+          origem: Database["reconfirmacao"]["Enums"]["reply_origin"] | null
           pendencias: string | null
           recebido_em: string
           regime_alimentar_confirmado: boolean | null
+          remetente_email: string | null
+          remetente_nome: string | null
           reserva_confirmada: boolean | null
           resumo: string | null
           status_pagamento: string | null
         }
         Insert: {
+          assunto?: string | null
+          broker_send_id?: string | null
           confianca?: number | null
           corpo_texto: string
           created_at?: string
@@ -737,14 +744,19 @@ export type Database = {
           openai_custo_usd?: number | null
           openai_tokens_input?: number | null
           openai_tokens_output?: number | null
+          origem?: Database["reconfirmacao"]["Enums"]["reply_origin"] | null
           pendencias?: string | null
           recebido_em: string
           regime_alimentar_confirmado?: boolean | null
+          remetente_email?: string | null
+          remetente_nome?: string | null
           reserva_confirmada?: boolean | null
           resumo?: string | null
           status_pagamento?: string | null
         }
         Update: {
+          assunto?: string | null
+          broker_send_id?: string | null
           confianca?: number | null
           corpo_texto?: string
           created_at?: string
@@ -757,14 +769,24 @@ export type Database = {
           openai_custo_usd?: number | null
           openai_tokens_input?: number | null
           openai_tokens_output?: number | null
+          origem?: Database["reconfirmacao"]["Enums"]["reply_origin"] | null
           pendencias?: string | null
           recebido_em?: string
           regime_alimentar_confirmado?: boolean | null
+          remetente_email?: string | null
+          remetente_nome?: string | null
           reserva_confirmada?: boolean | null
           resumo?: string | null
           status_pagamento?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "hotel_replies_broker_send_id_fkey"
+            columns: ["broker_send_id"]
+            isOneToOne: false
+            referencedRelation: "broker_sends"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "hotel_replies_email_send_id_fkey"
             columns: ["email_send_id"]
@@ -1037,6 +1059,7 @@ export type Database = {
       email_send_status: "enviado" | "erro" | "bounce"
       hotel_reply_interpretation_method: "regex" | "ia" | "manual"
       notificacao_tipo: "revisao_humana" | "erro_envio" | "sla_esgotado"
+      reply_origin: "hotel" | "broker" | "indeterminada"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -1196,6 +1219,7 @@ export const Constants = {
       email_send_status: ["enviado", "erro", "bounce"],
       hotel_reply_interpretation_method: ["regex", "ia", "manual"],
       notificacao_tipo: ["revisao_humana", "erro_envio", "sla_esgotado"],
+      reply_origin: ["hotel", "broker", "indeterminada"],
     },
   },
 } as const

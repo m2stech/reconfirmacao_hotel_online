@@ -66,6 +66,7 @@ const CASOS: Caso[] = [
       assunto: "Reservation confirmation - Hilton Orlando Buena Vista Palace - Disney Springs Area - Checkin: 22/11/2026",
       localizador: "C5X24S",
       dataEnvio: "2026-11-03T21:04:06.520248+00:00",
+      origem: "hotel",
     },
     reserva: {
       hotel: "Hilton Orlando Buena Vista Palace - Disney Springs Area",
@@ -90,6 +91,7 @@ const CASOS: Caso[] = [
       assunto: "Reservation confirmation - Sofitel Marrakech Palais Imperial & Spa - Checkin: 23/11/2026",
       localizador: "9D15X7",
       dataEnvio: "2026-11-03T21:04:11.457272+00:00",
+      origem: "hotel",
     },
     reserva: {
       hotel: "Sofitel Marrakech Palais Imperial & Spa",

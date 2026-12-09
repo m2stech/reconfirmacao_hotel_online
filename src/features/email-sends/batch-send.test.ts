@@ -118,4 +118,48 @@ describe("enviarReconfirmacoesPendentes", () => {
     expect(resumo.comErroDeEnvio[0].erro).toBe("Graph HTTP 500");
     vi.doUnmock("./send");
   });
+
+  it("M14: hotel só com e-mail obsoleto não recebe envio (nenhum contato elegível)", async () => {
+    vi.resetModules();
+    const enviarReconfirmacaoInicialMock = vi.fn();
+    vi.doMock("./send", () => ({ enviarReconfirmacaoInicial: enviarReconfirmacaoInicialMock }));
+
+    const { enviarReconfirmacoesPendentes } = await import("./batch-send");
+    const supabase = montarSupabaseFake({
+      auditStatus: [{ reservation_id: "res-1" }],
+      reservas: [{ id: "res-1", localizador: "9QGJZN", hotel_id: "hotel-1", hospedes: [] }],
+      hotel: { nome: "Hotel Teste", pais: "Brasil", hotel_emails: [{ email: "antigo@hotel.test", confiabilidade: "obsoleto" }] },
+    });
+
+    const resumo = await enviarReconfirmacoesPendentes(supabase, "system-user-id", 10);
+
+    expect(resumo.semEmailConfirmado).toBe(1);
+    expect(enviarReconfirmacaoInicialMock).not.toHaveBeenCalled();
+    vi.doUnmock("./send");
+  });
+
+  it("M14: com obsoleto listado antes, usa o confirmado elegível e passa o hotelId ao chokepoint de envio", async () => {
+    vi.resetModules();
+    const enviarReconfirmacaoInicialMock = vi.fn().mockResolvedValue({ reservationId: "res-1", sucesso: true, emailSendId: "send-1" });
+    vi.doMock("./send", () => ({ enviarReconfirmacaoInicial: enviarReconfirmacaoInicialMock }));
+
+    const { enviarReconfirmacoesPendentes } = await import("./batch-send");
+    const supabase = montarSupabaseFake({
+      auditStatus: [{ reservation_id: "res-1" }],
+      reservas: [{ id: "res-1", localizador: "9QGJZN", hotel_id: "hotel-1", hospedes: [] }],
+      hotel: {
+        nome: "Hotel Teste",
+        pais: "Brasil",
+        hotel_emails: [
+          { email: "antigo@hotel.test", confiabilidade: "obsoleto" },
+          { email: "reservas@hotel.test", confiabilidade: "confirmado" },
+        ],
+      },
+    });
+
+    await enviarReconfirmacoesPendentes(supabase, "system-user-id", 10);
+
+    expect(enviarReconfirmacaoInicialMock.mock.calls[0][1]).toMatchObject({ destinatario: "reservas@hotel.test", hotelId: "hotel-1" });
+    vi.doUnmock("./send");
+  });
 });

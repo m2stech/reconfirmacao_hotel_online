@@ -18,6 +18,8 @@ export type MensagemGraph = {
   bodyContent: string | null;
   bodyPreview: string | null;
   remetente: string;
+  /** Nome de exibição do remetente (`from.emailAddress.name`) — M14 RF03. */
+  remetenteNome: string | null;
   cabecalhoAutoSubmitted: string | null;
   cabecalhoPrecedence: string | null;
   cabecalhoInReplyTo: string | null;
@@ -32,7 +34,7 @@ type MensagemGraphBruta = {
   receivedDateTime?: string;
   body?: { content?: string };
   bodyPreview?: string;
-  from?: { emailAddress?: { address?: string } };
+  from?: { emailAddress?: { address?: string; name?: string } };
   internetMessageHeaders?: { name?: string; value?: string }[];
 };
 
@@ -55,6 +57,7 @@ function normalizarMensagem(bruta: MensagemGraphBruta): MensagemGraph {
     bodyContent: bruta.body?.content ?? null,
     bodyPreview: bruta.bodyPreview ?? null,
     remetente: (bruta.from?.emailAddress?.address ?? "").toLowerCase(),
+    remetenteNome: bruta.from?.emailAddress?.name?.trim() || null,
     cabecalhoAutoSubmitted: cabecalhos["auto-submitted"] ?? null,
     cabecalhoPrecedence: cabecalhos["precedence"] ?? null,
     cabecalhoInReplyTo: cabecalhos["in-reply-to"] ?? null,
@@ -70,7 +73,22 @@ export type EnvioParaBuscaDeResposta = {
   assunto: string;
   localizador: string;
   dataEnvio: string;
+  /** De qual tratativa é esta conversa — base da origem da resposta (M14 RF03). */
+  origem: "hotel" | "broker";
+  /** `broker_sends.id` quando `origem = 'broker'`. */
+  brokerSendId?: string | null;
 };
+
+/**
+ * Como a mensagem foi correlacionada ao envio: `conversa` (conversationId
+ * do Exchange) e `cabecalho` (In-Reply-To/References) são vínculos fortes;
+ * `assunto` é o fallback (localizador ou assunto original contido no
+ * assunto recebido) e não distingue hotel de broker quando os dois existem
+ * — o assunto do envio ao broker é copiado do envio ao hotel.
+ */
+export type CriterioCorrespondencia = "conversa" | "cabecalho" | "assunto";
+
+export type MensagemEncontrada = MensagemGraph & { criterioCorrespondencia: CriterioCorrespondencia };
 
 /**
  * Uma resposta só é do hotel se não vier da nossa própria caixa — /me/messages
@@ -83,15 +101,18 @@ export type EnvioParaBuscaDeResposta = {
  * corretos — exigir igualdade estrita descartava essas respostas antes de
  * avaliar conversationId/in-reply-to.
  */
-function mensagemCorresponde(mensagem: MensagemGraph, envio: EnvioParaBuscaDeResposta): boolean {
+export function criterioDeCorrespondencia(
+  mensagem: MensagemGraph,
+  envio: EnvioParaBuscaDeResposta
+): CriterioCorrespondencia | null {
   const nossaCaixa = caixaAutorizada().toLowerCase();
-  if (!mensagem.remetente || mensagem.remetente === nossaCaixa) return false;
+  if (!mensagem.remetente || mensagem.remetente === nossaCaixa) return null;
 
-  if (envio.conversationId && mensagem.conversationId === envio.conversationId) return true;
+  if (envio.conversationId && mensagem.conversationId === envio.conversationId) return "conversa";
 
   const referencias = `${mensagem.cabecalhoInReplyTo ?? ""} ${mensagem.cabecalhoReferences ?? ""}`;
   if (envio.internetMessageId && (referencias.includes(envio.internetMessageId) || mensagem.cabecalhoInReplyTo === envio.internetMessageId)) {
-    return true;
+    return "cabecalho";
   }
 
   // Alguns sistemas de ticket (ex. Hotelbeds/Salesforce, caso real YDKM7W e
@@ -102,7 +123,7 @@ function mensagemCorresponde(mensagem: MensagemGraph, envio: EnvioParaBuscaDeRes
   const assuntoMensagem = (mensagem.subject ?? "").toLowerCase().replace(/^#\d+\s*/, "");
   const assuntoEnvio = envio.assunto.toLowerCase();
   const localizador = envio.localizador.toLowerCase();
-  return assuntoMensagem.includes(localizador) || assuntoMensagem.includes(assuntoEnvio);
+  return assuntoMensagem.includes(localizador) || assuntoMensagem.includes(assuntoEnvio) ? "assunto" : null;
 }
 
 function mensagemEPosterior(mensagem: MensagemGraph, envio: EnvioParaBuscaDeResposta): boolean {
@@ -126,7 +147,7 @@ const LIMITE_PAGINAS_BUSCA_MENSAGENS = 20;
  * Corrige bug real descoberto em produção (2026-11-10, reservas 4PPZGW e
  * B6CZXS): a busca parava sempre no primeiro `$top=50` sem paginar. Com o
  * volume de reservas processadas por dia, a resposta real de um hotel podia
- * cair facilmente fora da primeira página — nesse caso `mensagemCorresponde`
+ * cair facilmente fora da primeira página — nesse caso `criterioDeCorrespondencia`
  * nunca chegava a avaliar a mensagem (ela nem saía do Graph), não importa se
  * conversationId/in-reply-to/assunto bateriam. Confirmado nos dois casos:
  * ambas as respostas reais existiam na caixa, com correlação válida, mas
@@ -163,7 +184,7 @@ async function buscarTodasAsPaginas(urlInicial: string): Promise<MensagemGraphBr
 export async function buscarMensagensDaConversa(
   envio: EnvioParaBuscaDeResposta,
   internetIdsJaConhecidos: Set<string>
-): Promise<MensagemGraph[]> {
+): Promise<MensagemEncontrada[]> {
   const caixa = caixaAutorizada();
   const params = new URLSearchParams({ $select: CAMPOS_GRAPH, $top: "50" });
 
@@ -173,7 +194,7 @@ export async function buscarMensagensDaConversa(
   // caso real da reserva XYBZ9J (2026-11-04), resposta da Universal Orlando
   // via sfdc.net chegou com conversationId novo mas In-Reply-To correto.
   // Um $filter por conversationId na própria query ao Graph descartaria
-  // essa mensagem antes dela chegar a mensagemCorresponde(), que é quem
+  // essa mensagem antes dela chegar a criterioDeCorrespondencia(), que é quem
   // sabe avaliar o fallback por in-reply-to/references/assunto.
   const dataEnvio = new Date(envio.dataEnvio);
   if (!Number.isNaN(dataEnvio.getTime())) {
@@ -184,7 +205,10 @@ export async function buscarMensagensDaConversa(
   const mensagens = mensagensBrutas.map(normalizarMensagem);
 
   return mensagens
-    .filter((mensagem) => mensagemCorresponde(mensagem, envio))
+    .flatMap((mensagem): MensagemEncontrada[] => {
+      const criterio = criterioDeCorrespondencia(mensagem, envio);
+      return criterio ? [{ ...mensagem, criterioCorrespondencia: criterio }] : [];
+    })
     .filter((mensagem) => mensagemEPosterior(mensagem, envio))
     .filter((mensagem) => mensagem.id !== envio.graphMessageId)
     .filter((mensagem) => mensagem.internetMessageId !== envio.internetMessageId)

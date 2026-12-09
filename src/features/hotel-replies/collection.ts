@@ -13,7 +13,14 @@ import { responderHotel } from "@/lib/graph/reply";
 import { idiomaPorPais, type Idioma } from "@/lib/graph/email-template";
 import { registrarEnvio } from "@/features/email-sends/queries";
 import { notificar } from "@/features/notifications/notify";
-import { listarReservasParaCobranca, MAX_TENTATIVAS_COBRANCA, type ReservaElegivelParaCobranca } from "./collection-pending";
+import { reservaTemEnvioBrokerBemSucedido } from "@/features/brokers/cobranca-suspensa";
+import { verificarDestinatarioElegivel } from "@/features/hotels/contact-eligibility";
+import {
+  listarReservasParaCobranca,
+  MAX_TENTATIVAS_COBRANCA,
+  type OpcoesSelecaoCobranca,
+  type ReservaElegivelParaCobranca,
+} from "./collection-pending";
 
 type TypedClient = SupabaseClient<Database>;
 
@@ -61,8 +68,83 @@ function assuntoCobranca(assuntoOriginal: string, numeroTentativa: number, idiom
   return `RE: ${semPrefixoRe} - ${SUFIXO_COBRANCA[idioma](numeroTentativa)}`;
 }
 
-async function cobrarUmaReserva(supabase: TypedClient, reserva: ReservaElegivelParaCobranca): Promise<"cobrada" | "esgotada" | "erro"> {
+// Marcador estável no texto da notificação de contato obsoleto — usado para
+// notificar o consultor uma única vez por reserva + destinatário (M14 RF02),
+// sem criar tipo de notificação nem status novo.
+const MARCADOR_CONTATO_OBSOLETO = "marcado como obsoleto";
+
+function mensagemContatoObsoleto(reserva: ReservaElegivelParaCobranca): string {
+  return `Reserva ${reserva.localizador}: cobrança automática não enviada — o e-mail do hotel ${reserva.destinatario} está ${MARCADOR_CONTATO_OBSOLETO}. Use "Corrigir e-mail e país" para informar outro contato.`;
+}
+
+/**
+ * Notifica (`erro_envio`, tipo existente) as reservas cuja cobrança foi
+ * bloqueada por contato obsoleto — uma única vez por reserva + destinatário:
+ * o job roda todo dia e a reserva continua bloqueada até o consultor
+ * regularizar o contato. Uma só consulta a `notificacoes` para o lote.
+ */
+async function notificarContatoObsoletoUmaVez(
+  supabase: TypedClient,
+  reservas: readonly ReservaElegivelParaCobranca[],
+  limiteNovas: number = Number.POSITIVE_INFINITY
+): Promise<number> {
+  if (reservas.length === 0) return 0;
+
+  const { data: existentes, error } = await supabase
+    .schema("reconfirmacao")
+    .from("notificacoes")
+    .select("reservation_id, mensagem")
+    .eq("tipo", "erro_envio")
+    .in(
+      "reservation_id",
+      reservas.map((r) => r.reservationId)
+    )
+    .ilike("mensagem", `%${MARCADOR_CONTATO_OBSOLETO}%`);
+  if (error) throw error;
+
+  let notificadas = 0;
+  for (const reserva of reservas) {
+    // Comparação pelo trecho exato da mensagem (endereço entre espaços), não
+    // por substring solta — `a@hotel.test` não casa com `aa@hotel.test`.
+    const trecho = ` ${reserva.destinatario.toLowerCase()} `;
+    const jaNotificada = (existentes ?? []).some(
+      (n) => n.reservation_id === reserva.reservationId && n.mensagem.toLowerCase().includes(trecho)
+    );
+    if (jaNotificada) continue;
+    // Teto só sobre notificações NOVAS — as já notificadas não ocupam vaga,
+    // então bloqueadas além das primeiras também acabam notificadas.
+    if (notificadas >= limiteNovas) break;
+
+    await notificar(supabase, {
+      reservationId: reserva.reservationId,
+      tipo: "erro_envio",
+      mensagem: mensagemContatoObsoleto(reserva),
+      assuntoEmail: `[Reconfirmação] Cobrança não enviada: contato do hotel obsoleto — ${reserva.localizador}`,
+      corpoEmail: `<p>A cobrança automática da reserva <strong>${reserva.localizador}</strong> não foi enviada: o e-mail do hotel usado no último envio está marcado como obsoleto. Use "Corrigir e-mail e país" no detalhe da reserva para informar outro contato.</p>`,
+      createdByEnvioOriginal: reserva.createdByEnvioOriginal,
+    });
+    notificadas += 1;
+  }
+  return notificadas;
+}
+
+type ResultadoCobrancaReserva =
+  | "cobrada"
+  | "esgotada"
+  | "erro"
+  | "suspensa_broker"
+  | "pulada_contato_obsoleto"
+  | "pulada_contato_obsoleto_notificada";
+
+async function cobrarUmaReserva(supabase: TypedClient, reserva: ReservaElegivelParaCobranca): Promise<ResultadoCobrancaReserva> {
   const proximaTentativa = reserva.tentativas + 1;
+
+  // M14 RF01: reserva enviada ao broker não é cobrada nem gera sla_esgotado.
+  // Checagem antes do ramo de esgotamento — a suspensão nunca dispara a
+  // notificação de SLA nem grava o sentinela.
+  if (await reservaTemEnvioBrokerBemSucedido(supabase, reserva.reservationId)) {
+    return "suspensa_broker";
+  }
 
   if (proximaTentativa > MAX_TENTATIVAS_COBRANCA) {
     await notificar(supabase, {
@@ -88,9 +170,24 @@ async function cobrarUmaReserva(supabase: TypedClient, reserva: ReservaElegivelP
     return "esgotada";
   }
 
+  // M14 RF02: classificação lida agora (não a da seleção) — cobre e-mail
+  // marcado como obsoleto no meio do lote. Nunca troca o destinatário da
+  // cobrança (decisão do responsável): só pula, sem incrementar tentativa.
+  if ((await verificarDestinatarioElegivel(supabase, reserva.hotelId, reserva.destinatario)) === "obsoleto") {
+    const notificadas = await notificarContatoObsoletoUmaVez(supabase, [reserva]);
+    return notificadas > 0 ? "pulada_contato_obsoleto_notificada" : "pulada_contato_obsoleto";
+  }
+
   const idioma = idiomaPorPais(reserva.paisHotel);
   const novoAssunto = assuntoCobranca(reserva.assuntoOriginal, proximaTentativa, idioma);
   const novoTexto = textoCobranca(proximaTentativa, reserva.localizador, idioma);
+
+  // M14 RF01 §3.6: última verificação, imediatamente antes da chamada ao
+  // Graph, depois de todas as demais consultas/validações. Janela residual
+  // aceita: envio ao broker ainda em curso no Graph não é visível aqui.
+  if (await reservaTemEnvioBrokerBemSucedido(supabase, reserva.reservationId)) {
+    return "suspensa_broker";
+  }
 
   const resultado = await responderHotel({
     graphMessageIdOriginal: reserva.graphMessageId,
@@ -150,10 +247,15 @@ export type ResumoCobranca = {
   reservasVerificadas: number;
   cobrancasEnviadas: number;
   slaEsgotado: number;
+  /** Reservas aguardando resposta com envio bem-sucedido ao broker (M14 RF01). */
+  suspensasPorBroker: number;
+  /** Reservas sem cobrança por destinatário obsoleto (M14 RF02). */
+  puladasPorContatoObsoleto: number;
+  notificacoesContatoObsoleto: number;
   erros: { reservationId: string; erro: string }[];
 };
 
-export type OpcoesCobranca = { limiteReservas: number };
+export type OpcoesCobranca = { limiteReservas: number } & OpcoesSelecaoCobranca;
 export const OPCOES_COBRANCA_PADRAO: OpcoesCobranca = { limiteReservas: 25 };
 
 /**
@@ -166,19 +268,48 @@ export async function processarLoteDeCobranca(
   supabase: TypedClient,
   opcoes: OpcoesCobranca = OPCOES_COBRANCA_PADRAO
 ): Promise<ResumoCobranca> {
-  const resumo: ResumoCobranca = { reservasVerificadas: 0, cobrancasEnviadas: 0, slaEsgotado: 0, erros: [] };
+  const resumo: ResumoCobranca = {
+    reservasVerificadas: 0,
+    cobrancasEnviadas: 0,
+    slaEsgotado: 0,
+    suspensasPorBroker: 0,
+    puladasPorContatoObsoleto: 0,
+    notificacoesContatoObsoleto: 0,
+    erros: [],
+  };
 
-  const elegiveis = await listarReservasParaCobranca(supabase, opcoes.limiteReservas);
+  const selecao = await listarReservasParaCobranca(supabase, opcoes.limiteReservas, {
+    somenteReservationIds: opcoes.somenteReservationIds,
+  });
+  resumo.suspensasPorBroker = selecao.suspensasPorBroker;
 
-  for (const reserva of elegiveis) {
+  for (const reserva of selecao.elegiveis) {
     resumo.reservasVerificadas += 1;
     try {
       const resultado = await cobrarUmaReserva(supabase, reserva);
       if (resultado === "cobrada") resumo.cobrancasEnviadas += 1;
       if (resultado === "esgotada") resumo.slaEsgotado += 1;
+      if (resultado === "suspensa_broker") resumo.suspensasPorBroker += 1;
+      if (resultado === "pulada_contato_obsoleto" || resultado === "pulada_contato_obsoleto_notificada") {
+        resumo.puladasPorContatoObsoleto += 1;
+      }
+      if (resultado === "pulada_contato_obsoleto_notificada") resumo.notificacoesContatoObsoleto += 1;
     } catch (erro) {
       resumo.erros.push({ reservationId: reserva.reservationId, erro: descreverErro(erro) });
     }
+  }
+
+  // Bloqueadas por contato obsoleto já na seleção: fora do lote (não
+  // consomem vaga das elegíveis), só para a notificação única.
+  resumo.puladasPorContatoObsoleto += selecao.bloqueadasPorContatoObsoleto.length;
+  try {
+    resumo.notificacoesContatoObsoleto += await notificarContatoObsoletoUmaVez(
+      supabase,
+      selecao.bloqueadasPorContatoObsoleto,
+      opcoes.limiteReservas
+    );
+  } catch (erro) {
+    resumo.erros.push({ reservationId: "contato-obsoleto", erro: descreverErro(erro) });
   }
 
   return resumo;

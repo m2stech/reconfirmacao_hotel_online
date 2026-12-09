@@ -6,6 +6,48 @@ Formato de cada entrada: data, título curto, o que mudou e por quê (não só o
 
 ---
 
+## 2026-12-09 — M14: correções operacionais (cobrança após broker, contato obsoleto, metadados de resposta)
+
+PRD M14 (08/12/2026), a partir de um diagnóstico da equipe de Produtos (BV Group). Branch `feat/m14-operational-fixes`. Plano técnico aprovado com ajustes. **Migrations aplicadas em produção em 2026-12-09, com distribuição de status da view idêntica antes e depois. Merge e deploy pendentes de autorização.**
+
+**RF01 — Cobrança automática continuava após o envio ao broker.** Causa raiz: `listarReservasParaCobranca` (`collection-pending.ts`) só filtrava por `audit_status.status = 'AGUARDANDO_RESPOSTA'` e nunca consultava `broker_sends`. A reserva só saía da cobrança quando o broker respondia. Correção:
+- Nova regra em `src/features/brokers/cobranca-suspensa.ts`: envio ao broker com `status = 'enviado'` suspende a cobrança e o `sla_esgotado`. É retroativa por derivar de registros existentes. Envio com erro não suspende.
+- Exclusão já na query, para não ocupar a janela lida do Supabase, e seleção paginada e ordenada por último contato (a query antiga não tinha `ORDER BY` e cortava em `limite * 4`).
+- Em `cobrarUmaReserva`, verificação antes do ramo de SLA e, por último, imediatamente antes de `responderHotel`.
+- Sem lock: a janela residual de uma cobrança já entregue ao Graph no mesmo instante do envio ao broker foi aceita pelo responsável.
+- Não usa status manual, que tiraria a reserva da leitura de respostas.
+- `pending.ts` passou a considerar só envios ao broker bem-sucedidos como conversa candidata: um envio com erro não tem conversa no Graph e casaria só por assunto.
+- Linha informativa no detalhe da reserva.
+
+**RF02 — Contato obsoleto podia ser usado.** Vazamentos confirmados:
+- Import: `find(confirmado) ?? emailsDoHotel[0]`, regressão do commit `e112d4e` de 2026-10-26.
+- Reenvio e resposta: destinatário herdado ou digitado, sem checagem.
+- Cobrança: destinatário do último envio, mesmo marcado obsoleto depois.
+- E-mail manual: um `23505` em endereço obsoleto seguia para o envio.
+- `audit_status` e `/api/audit/[id]` contavam obsoleto como "tem e-mail".
+
+Correção:
+- Helper `src/features/hotels/contact-eligibility.ts`.
+- Chokepoint em `executarEnvioEregistrar`: recusa antes do Graph, sem gravar `email_sends`, para que a reserva não vire `ERRO_NO_ENVIO`.
+- 409 nas rotas manuais.
+- Cobrança com destinatário obsoleto é pulada, sem trocar destinatário e sem incrementar, e notificada uma vez. As bloqueadas ficam fora do lote.
+- Migration `20261209120100` recria a view a partir da definição viva, com rollback em `supabase/rollback/`.
+- Regras confirmado/sugerido preservadas. **Divergência registrada para o M15:** o import aceita `sugerido` como fallback e o envio em massa só `confirmado`. A API `confirmar` de `/hoteis` aceita confirmar um obsoleto (decisão humana explícita, mantida). Não existe seletor de "contato cadastrado" na UI: a regra é aplicada pelo endereço, e um endereço digitado não cadastrado continua permitido.
+
+**RF03 — Metadados de respostas.**
+- Migration `20261209120000` (aditiva, nullable): `remetente_email`, `remetente_nome`, `assunto`, `origem` (`reply_origin`: hotel, broker, indeterminada) e `broker_send_id`.
+- `read-mail.ts` passou a manter `from.emailAddress.name`, já presente no payload, e o critério de correspondência (conversa, cabeçalho ou assunto).
+- `origin.ts` aplica uma regra determinística: vínculo forte primeiro; com só assunto, uma única candidata; nas duas candidatas, remetente exato desempata, e remetente nos dois dá `indeterminada`.
+- Casos como o da Hotelbeds (conversationId novo a cada troca, assunto casando nas duas conversas, remetente de helpdesk) ficam `indeterminada` **por design**.
+- Sem backfill: os dados nunca foram persistidos.
+- Sem IA adicional. Dedup e `email_send_id` inalterados.
+
+Testes: 196 (Vitest, mocks e dados sintéticos), typecheck, lint e build de produção OK. Helper compartilhado `src/lib/test/supabase-query-fake.ts` para os testes de seleção.
+
+Homologação: não existe banco local de teste, e o responsável autorizou testar no banco real. O script `src/lib/jobs/__integration__/homologacao-m14.manual.ts` usa dados sintéticos (domínio `.invalid`), jobs restritos às reservas sintéticas (`somenteReservationIds`, novo parâmetro interno também em `processarLoteDeRespostas`) e Graph simulado por interceptação de `fetch`, sem nenhum envio real e sem chamada à OpenAI ou ao Tavily. Resultado: **18/18 verificações OK** e zero resíduo após a limpeza (registrada em `audit_log`). Os endpoints HTTP dos jobs não foram disparados.
+
+---
+
 ## 2026-11-27 — Correção: resposta do Broker não era capturada pelo job de leitura automática
 
 Usuário reportou (reservas YDKM7W — Vila Galé Salvador — e JM1XJW — HF Fenix Garden): usou "Enviar para Broker" pela primeira vez em produção (2026-11-26) e a Hotelbeds reconfirmou as duas reservas por e-mail, mas o dashboard nunca refletiu isso — só visível pelo Outlook.
@@ -238,6 +280,13 @@ Pendências fora do alcance deste repositório, registradas no Milestone 13 do P
 ## Débito técnico conhecido (candidatos a próximas melhorias)
 
 Lista viva — mover para uma entrada datada acima quando resolvido, não apagar daqui até lá.
+
+- **Seleção de cobrança filtra suspensas/bloqueadas no cliente** (achado do `code-reviewer` no M14). As suspensas por broker são excluídas na query via lista de IDs (até 300; acima disso, só em memória) e as bloqueadas por contato obsoleto só em memória. Como continuam `AGUARDANDO_RESPOSTA` e são as de contato mais antigo, ficam no topo da ordenação. Com o teto de 10 páginas de 100, o starvation volta se o acumulado passar de ~1000 linhas (hoje: 2 suspensas e 0 bloqueadas). Correção definitiva: filtro no servidor (view ou RPC com `not exists` em `broker_sends`/`hotel_emails`). A métrica `suspensasPorBroker` também subconta acima de 300. A seleção paginada recalcula a view até 11 vezes por disparo: observar o tempo do cron na Vercel.
+
+- **`audit_status` não usa `security_invoker`** (achado do `supabase-rls-reviewer` no M14, anterior a ele). A view roda com os direitos do dono e ignora o RLS das tabelas base: um JWT válido com `profiles.active = false` ainda lê a view. Dois comentários antigos afirmam o contrário (20261020150000, linha ~313; 20261110130000, linha ~24). Correção sugerida em milestone próprio: `alter view ... set (security_invoker = true)`, validando antes as telas que leem a view.
+- **`authenticated` tem INSERT em `hotel_replies`** (anterior ao M14). O job grava via service_role, mas grant e policy permitem que um consultor ativo insira pelo PostgREST. Com o M14, isso inclui `origem`/`remetente_email` forjados, que iriam para o histórico e para o PDF do M17. Se confirmado que o client nunca insere: `revoke insert ... from authenticated` + `drop policy hotel_replies_insert`.
+- **`hotel_replies.broker_send_id` sem garantia de mesma reserva que `email_send_id`.** O código só grava broker_send da própria reserva; o banco não impõe (trigger possível). O M14 impõe apenas `broker_send_id is null or origem = 'broker'`.
+- **Validação da resposta da IA é manual, não Zod** (achado do `ai-prompt-guard` no M14, anterior a ele): `validarInterpretacao` (`src/lib/openai/client.ts`) não valida o conteúdo de `confirmacoes_multiplas` nem o tipo dos campos de texto.
 
 - **DELETE de hotel cascateia `hotel_emails` silenciosamente.** Fora do fluxo de merge, qualquer consultor autenticado pode apagar um hotel e perder e-mails de contato vinculados sem aviso (`on delete cascade`, sem soft-delete). Sugestão do `supabase-rls-reviewer` (Milestone 13): revogar DELETE de `authenticated` em `hotels`/`hotel_emails` (mesmo padrão já usado em `reservations_delete_service_role`) ou adicionar trigger de bloqueio fora do merge.
 - **DELETEs de correção via `service_role` não deixam rastro em `audit_log`.** Sem soft-delete/histórico, uma remoção manual de dado (hotel/reserva duplicada, por exemplo) não é auditável depois do fato. Mitigação simples: inserir manualmente uma linha em `public.audit_log` antes/depois de qualquer DELETE desse tipo.

@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import { buscarEnvioPorId, registrarEnvio } from "@/features/email-sends/queries";
 import { responderHotel } from "@/lib/graph/reply";
+import { MENSAGEM_CONTATO_OBSOLETO, verificarDestinatarioElegivel } from "@/features/hotels/contact-eligibility";
 
 type ResponderBody = {
   textoUsuario: string;
@@ -42,7 +43,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const { data: reserva, error: erroReserva } = await supabase
     .schema("reconfirmacao")
     .from("reservations")
-    .select("localizador")
+    .select("localizador, hotel_id")
     .eq("id", envioOriginal.reservation_id)
     .single();
   if (erroReserva || !reserva) {
@@ -51,6 +52,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const destinatario = body.destinatario?.trim() || envioOriginal.destinatario;
   const assunto = body.assunto?.trim() || envioOriginal.assunto;
+
+  // M14 RF02: resposta na thread usa `responderHotel` direto (não passa pelo
+  // chokepoint de `send.ts`) — mesma verificação aqui, antes do Graph.
+  if ((await verificarDestinatarioElegivel(supabase, reserva.hotel_id, destinatario)) === "obsoleto") {
+    return NextResponse.json({ ok: false, erro: MENSAGEM_CONTATO_OBSOLETO }, { status: 409 });
+  }
 
   const resultado = await responderHotel({
     graphMessageIdOriginal: envioOriginal.graph_message_id,

@@ -4,6 +4,7 @@ import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import { montarAssunto, montarCorpoHtml, envolverComAssinatura, idiomaPorPais } from "@/lib/graph/email-template";
 import { enviarEmail } from "@/lib/graph/send-mail";
 import { notificar } from "@/features/notifications/notify";
+import { verificarDestinatarioElegivel, MENSAGEM_CONTATO_OBSOLETO } from "@/features/hotels/contact-eligibility";
 import { registrarEnvio } from "./queries";
 
 type TypedClient = SupabaseClient<Database>;
@@ -21,18 +22,28 @@ export type ReservaParaEnvio = {
   hospedes: { nome: string }[];
   hotelNome: string;
   hotelPais: string | null;
+  /** Hotel da reserva — usado para verificar a classificação do destinatário (M14 RF02). */
+  hotelId: string | null;
   destinatario: string;
 };
 
 export type ResultadoEnvioReserva =
   | { reservationId: string; sucesso: true; emailSendId: string }
-  | { reservationId: string; sucesso: false; erro: string; emailSendId: string | null };
+  | {
+      reservationId: string;
+      sucesso: false;
+      erro: string;
+      emailSendId: string | null;
+      /** `contato_obsoleto`: recusado antes do Graph — nada enviado nem registrado (M14 RF02). */
+      motivo?: "contato_obsoleto";
+    };
 
 async function executarEnvioEregistrar(
   supabase: TypedClient,
   params: {
     reservationId: string;
     localizador: string;
+    hotelId: string | null;
     tipo: EmailSendKind;
     destinatario: string;
     assunto: string;
@@ -41,6 +52,34 @@ async function executarEnvioEregistrar(
   },
   userId: string
 ): Promise<ResultadoEnvioReserva> {
+  // M14 RF02 — chokepoint de todo envio novo ao hotel (import, envio em
+  // massa, e-mail manual, corrigir/reenviar, reenvio): classificação lida
+  // no momento do envio, não na seleção. Destinatário obsoleto é recusado
+  // sem chamar o Graph, sem gravar `email_sends` (a reserva não vira
+  // ERRO_NO_ENVIO por isso) e sem notificar `erro_envio`.
+  let classificacao: Awaited<ReturnType<typeof verificarDestinatarioElegivel>>;
+  try {
+    classificacao = await verificarDestinatarioElegivel(supabase, params.hotelId, params.destinatario);
+  } catch {
+    // Falha transitória de banco: não envia (classificação desconhecida) e
+    // não lança — um lote (import/envio em massa) não pode abortar inteiro.
+    return {
+      reservationId: params.reservationId,
+      sucesso: false,
+      erro: "Não foi possível verificar o contato do hotel antes do envio. Tente novamente.",
+      emailSendId: null,
+    };
+  }
+  if (classificacao === "obsoleto") {
+    return {
+      reservationId: params.reservationId,
+      sucesso: false,
+      erro: MENSAGEM_CONTATO_OBSOLETO,
+      emailSendId: null,
+      motivo: "contato_obsoleto",
+    };
+  }
+
   const resultadoEnvio = await enviarEmail({
     destinatario: params.destinatario,
     assunto: params.assunto,
@@ -122,6 +161,7 @@ export async function enviarReconfirmacaoInicial(
     {
       reservationId: reserva.id,
       localizador: reserva.localizador,
+      hotelId: reserva.hotelId,
       tipo: "reconfirmacao_inicial",
       destinatario: reserva.destinatario,
       assunto,
@@ -144,6 +184,7 @@ export async function reenviarEmail(
   params: {
     reservationId: string;
     localizador: string;
+    hotelId: string | null;
     destinatario: string;
     assunto: string;
     corpoHtml: string;
@@ -156,6 +197,7 @@ export async function reenviarEmail(
     {
       reservationId: params.reservationId,
       localizador: params.localizador,
+      hotelId: params.hotelId,
       tipo: "reenvio",
       destinatario: params.destinatario,
       assunto: params.assunto,

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { enviarReconfirmacaoInicial } from "@/features/email-sends/send";
+import { escolherEmailElegivel } from "@/features/hotels/contact-eligibility";
 import { criarHotelComEnriquecimentoTavily } from "@/features/hotels/enrich";
 import { buscarHoteisParaMatch } from "@/features/hotels/queries";
 import { encontrarMelhorMatch } from "@/features/hotels/match";
@@ -183,10 +184,11 @@ export async function POST(request: NextRequest) {
     // /hoteis deixou de ser pré-requisito do primeiro envio (mudança
     // 2026-10-26, pedido explícito do usuário: volume de reservas torna
     // inviável revisar e-mail por e-mail antes de cada import). Prioriza
-    // confirmado quando existir mais de um.
+    // confirmado quando existir mais de um. M14 RF02: nunca `obsoleto` —
+    // antes, `?? emailsDoHotel[0]` pegava um obsoleto quando o hotel não
+    // tinha confirmado (regressão de 2026-10-26).
     const emailsDoHotel = hotel?.hotel_emails ?? [];
-    const emailHotel =
-      emailsDoHotel.find((e) => e.confiabilidade === "confirmado") ?? emailsDoHotel[0];
+    const emailHotel = escolherEmailElegivel(emailsDoHotel, { aceitarSugerido: true });
 
     if (erroHotel || !hotel || !emailHotel) {
       semHotelOuEmail += 1;
@@ -194,7 +196,7 @@ export async function POST(request: NextRequest) {
         localizador: inserida.localizador,
         hotelNome: reservaOriginal.hotelNome,
         sucesso: false,
-        motivo: "Hotel sem nenhum e-mail de contato cadastrado — reserva gravada, e-mail não enviado (insira o e-mail no detalhe da reserva ou em /hoteis).",
+        motivo: "Hotel sem nenhum e-mail de contato elegível (ausente ou obsoleto) — reserva gravada, e-mail não enviado (insira o e-mail no detalhe da reserva ou em /hoteis).",
       });
       continue;
     }
@@ -213,6 +215,7 @@ export async function POST(request: NextRequest) {
         hospedes: reservaOriginal.hospedes,
         hotelNome: hotel.nome,
         hotelPais: hotel.pais,
+        hotelId: inserida.hotel_id,
         destinatario: emailHotel.email,
       },
       user.id
