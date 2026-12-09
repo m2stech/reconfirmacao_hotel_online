@@ -412,7 +412,7 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 
 ## Milestone 14 — Correções operacionais e integridade do fluxo de reconfirmação (pós-produção)
 
-**Branch:** `feat/m14-operational-fixes` · **Origem:** PRD M14 (08/12/2026), diagnóstico da equipe de Produtos da BV Group · **Status:** implementado e testado na branch; migrations **aplicadas em produção em 2026-12-09** (autorizado pelo responsável); homologação contra o banco real concluída (18/18); merge em `main` e deploy **pendentes de autorização**.
+**Branch:** `feat/m14-operational-fixes` · **Origem:** PRD M14 (08/12/2026), diagnóstico da equipe de Produtos da BV Group · **Status: CONCLUÍDO (2026-12-09).** Migrations aplicadas em produção; homologação contra o banco real concluída (18/18); merge em `main` (`1a78dd6`) e deploy de produção confirmados.
 
 **Objetivo:** corrigir problemas operacionais imediatos (cobranças indevidas após envio ao broker, uso de contato obsoleto) e preparar `hotel_replies` para a exportação completa do histórico (M17).
 
@@ -427,7 +427,7 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
   - Microsoft Graph **simulado** por interceptação de `fetch` (35 chamadas, nenhuma real), com credenciais Graph/OpenAI/Tavily sobrescritas no processo e qualquer host fora do Supabase bloqueado;
   - **18/18 verificações OK**: view `EMAIL_NAO_ENCONTRADO`; recusa no chokepoint; cobrança com e sem broker, com broker com erro e com broker + 3 cobranças (sem `sla_esgotado`); destinatário obsoleto notificado uma vez em duas execuções; leitura continuando após a suspensão; origem hotel/broker/indeterminada com remetente/nome/assunto; dedup; CHECK de coerência; cascata dupla (CASCADE + SET NULL) na limpeza;
   - limpeza conferida (zero resíduo), registrada em `audit_log` (`homologacao_m14_inicio`/`_limpeza`); o broker sintético foi removido via Management API, porque o service_role não tem DELETE em `brokers`.
-- [ ] Merge em `main` e deploy — só após revisão dos resultados e autorização.
+- [x] Merge em `main` (`1a78dd6`, autorizado pelo responsável) e deploy de produção na Vercel (`dpl_86NZZ5sPigPdrzMTF1A2Lv9Ji32H`, criado às 14:51 UTC de 2026-12-09, fora da janela dos crons). Status **Ready** confirmado pela CLI da Vercel e pelo commit status `success` no GitHub.
 
 **Critérios de aceite** (PRD M14 §3.7, §4.5, §5.6) cobertos por testes automatizados:
 - sem envio ao broker → cobrança normal; envio bem-sucedido → sem cobrança nem `sla_esgotado`; falha no envio ao broker → cobrança normal; reservas históricas encaminhadas ao broker contempladas; respostas de hotel e broker continuam processadas; histórico intacto;
@@ -436,7 +436,7 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 
 **Impacto medido em produção (consultas somente leitura, 2026-12-09):** 9 reservas com envio bem-sucedido ao broker; 2 ainda `AGUARDANDO_RESPOSTA` (1 ainda seria cobrada pelo job atual). A recriação da view muda o status de 0 reservas hoje. Nenhuma reserva aguardando com destinatário obsoleto (21 e-mails obsoletos cadastrados). 96 respostas históricas ficarão com metadados NULL.
 
-**Implantação:** as duas migrations já estão em produção e são compatíveis com o código hoje em produção (colunas nullable sem uso pelo código antigo; view com o mesmo contrato de colunas). Falta merge + deploy, que ativa RF01/RF02/RF03 no código. Fazer o deploy fora da janela dos crons (10:00–12:00 UTC). **Rollback:** Instant Rollback da Vercel/revert; view via `supabase/rollback/20261209120100_audit_status_pre_m14.sql`; colunas/enum novos são aditivos e podem permanecer (remoção só com aprovação explícita).
+**Implantação:** as duas migrations já estão em produção e são compatíveis com o código hoje em produção (colunas nullable sem uso pelo código antigo; view com o mesmo contrato de colunas). Merge e deploy concluídos em 2026-12-09, fora da janela dos crons (10:00–12:00 UTC). Os primeiros crons sob o código novo são os de 2026-12-10. **Rollback:** Instant Rollback da Vercel/revert; view via `supabase/rollback/20261209120100_audit_status_pre_m14.sql`; colunas/enum novos são aditivos e podem permanecer (remoção só com aprovação explícita).
 
 ---
 
