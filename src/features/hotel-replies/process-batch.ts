@@ -46,6 +46,8 @@ export type OpcoesProcessamentoLote = {
   limiteReservas: number;
   /** Circuit breaker (PRD §12.5): interrompe o lote após N chamadas de IA, mesmo com reservas restantes. */
   limiteChamadasIA: number;
+  /** Restringe a estas reservas — só homologação controlada (scripts manuais), nunca rotas HTTP. */
+  somenteReservationIds?: readonly string[];
 };
 
 export const OPCOES_PADRAO: OpcoesProcessamentoLote = {
@@ -73,7 +75,9 @@ export async function processarLoteDeRespostas(
     erros: [],
   };
 
-  const pendentes = await listarReservasAguardandoResposta(supabase, opcoes.limiteReservas);
+  const pendentes = await listarReservasAguardandoResposta(supabase, opcoes.limiteReservas, {
+    somenteReservationIds: opcoes.somenteReservationIds,
+  });
   const internetIdsConhecidos = await listarInternetMessageIdsConhecidos(supabase);
 
   for (const pendente of pendentes) {

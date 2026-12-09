@@ -8,7 +8,7 @@ Formato de cada entrada: data, título curto, o que mudou e por quê (não só o
 
 ## 2026-12-09 — M14: correções operacionais (cobrança após broker, contato obsoleto, metadados de resposta)
 
-PRD M14 (08/12/2026), a partir de um diagnóstico da equipe de Produtos (BV Group). Branch `feat/m14-operational-fixes`. Plano técnico aprovado com ajustes. **Migrations ainda não aplicadas em produção; merge e deploy pendentes de autorização.**
+PRD M14 (08/12/2026), a partir de um diagnóstico da equipe de Produtos (BV Group). Branch `feat/m14-operational-fixes`. Plano técnico aprovado com ajustes. **Migrations aplicadas em produção em 2026-12-09, com distribuição de status da view idêntica antes e depois. Merge e deploy pendentes de autorização.**
 
 **RF01 — Cobrança automática continuava após o envio ao broker.** Causa raiz: `listarReservasParaCobranca` (`collection-pending.ts`) só filtrava por `audit_status.status = 'AGUARDANDO_RESPOSTA'` e nunca consultava `broker_sends`. A reserva só saía da cobrança quando o broker respondia. Correção:
 - Nova regra em `src/features/brokers/cobranca-suspensa.ts`: envio ao broker com `status = 'enviado'` suspende a cobrança e o `sla_esgotado`. É retroativa por derivar de registros existentes. Envio com erro não suspende.
@@ -44,7 +44,7 @@ Correção:
 
 Testes: 196 (Vitest, mocks e dados sintéticos), typecheck, lint e build de produção OK. Helper compartilhado `src/lib/test/supabase-query-fake.ts` para os testes de seleção.
 
-Homologação manual em ambiente isolado bloqueada: o Supabase local exige Docker, sem acesso ao daemon nesta máquina. Os endpoints de job não foram disparados contra o banco compartilhado.
+Homologação: não existe banco local de teste, e o responsável autorizou testar no banco real. O script `src/lib/jobs/__integration__/homologacao-m14.manual.ts` usa dados sintéticos (domínio `.invalid`), jobs restritos às reservas sintéticas (`somenteReservationIds`, novo parâmetro interno também em `processarLoteDeRespostas`) e Graph simulado por interceptação de `fetch`, sem nenhum envio real e sem chamada à OpenAI ou ao Tavily. Resultado: **18/18 verificações OK** e zero resíduo após a limpeza (registrada em `audit_log`). Os endpoints HTTP dos jobs não foram disparados.
 
 ---
 

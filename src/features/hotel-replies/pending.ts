@@ -34,15 +34,26 @@ export type ReservaPendenteDeResposta = {
  */
 export async function listarReservasAguardandoResposta(
   supabase: TypedClient,
-  limite: number
+  limite: number,
+  opcoes: {
+    /**
+     * Restringe a estas reservas — uso exclusivo de homologação controlada
+     * (scripts manuais), nunca exposto pelas rotas HTTP.
+     */
+    somenteReservationIds?: readonly string[];
+  } = {}
 ): Promise<ReservaPendenteDeResposta[]> {
-  const { data: pendentes, error: erroAudit } = await supabase
+  if (opcoes.somenteReservationIds && opcoes.somenteReservationIds.length === 0) return [];
+
+  let query = supabase
     .schema("reconfirmacao")
     .from("audit_status")
     .select("reservation_id, last_email_send_id")
     .eq("status", "AGUARDANDO_RESPOSTA")
-    .not("last_email_send_id", "is", null)
-    .limit(limite);
+    .not("last_email_send_id", "is", null);
+  if (opcoes.somenteReservationIds) query = query.in("reservation_id", [...opcoes.somenteReservationIds]);
+
+  const { data: pendentes, error: erroAudit } = await query.limit(limite);
 
   if (erroAudit) throw erroAudit;
   if (!pendentes || pendentes.length === 0) return [];

@@ -412,7 +412,7 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 
 ## Milestone 14 — Correções operacionais e integridade do fluxo de reconfirmação (pós-produção)
 
-**Branch:** `feat/m14-operational-fixes` · **Origem:** PRD M14 (08/12/2026), diagnóstico da equipe de Produtos da BV Group · **Status:** implementado e testado na branch; homologação manual em ambiente isolado, aplicação das migrations em produção, merge e deploy **pendentes de autorização explícita** do responsável.
+**Branch:** `feat/m14-operational-fixes` · **Origem:** PRD M14 (08/12/2026), diagnóstico da equipe de Produtos da BV Group · **Status:** implementado e testado na branch; migrations **aplicadas em produção em 2026-12-09** (autorizado pelo responsável); homologação contra o banco real concluída (18/18); merge em `main` e deploy **pendentes de autorização**.
 
 **Objetivo:** corrigir problemas operacionais imediatos (cobranças indevidas após envio ao broker, uso de contato obsoleto) e preparar `hotel_replies` para a exportação completa do histórico (M17).
 
@@ -421,8 +421,13 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 - [x] **RF02 — Contatos obsoletos.** `src/features/hotels/contact-eligibility.ts`; chokepoint em `send.ts` (recusa antes do Graph, sem gravar `email_sends`); 409 em `reenviar`, `responder`, `enviar-com-email-manual`, `corrigir-email-e-reenviar`; import e envio em massa via `escolherEmailElegivel` (regras confirmado/sugerido preservadas); `/api/audit/[id]` ignora obsoletos; cobrança com destinatário obsoleto é pulada (sem trocar destinatário, sem incrementar) e notificada uma vez (`erro_envio`). Migration `20261209120100` recria `audit_status` (definição viva) para que hotel só com obsoletos fique `EMAIL_NAO_ENCONTRADO`.
 - [x] **RF03 — Metadados de respostas.** Migration `20261209120000` (aditiva, nullable): `remetente_email`, `remetente_nome`, `assunto`, `origem` (enum `reply_origin`), `broker_send_id`. Captura em `read-mail.ts` (nome de exibição + critério de correspondência), `pending.ts` (origem de cada conversa + contatos para desempate), `origin.ts` (regra determinística), `process-batch.ts`/`persist.ts`. Sem backfill (dado inexistente no banco), sem IA adicional.
 - [x] Testes de regressão (Vitest, mocks/dados sintéticos): 196 testes, incluindo `collection.test.ts`, `collection-pending.test.ts`, `contact-eligibility.test.ts`, `send.test.ts`, `origin.test.ts`, `pending.test.ts`, `persist.test.ts` e casos novos em `batch-send`, `read-mail` e `process-batch`. Typecheck, lint e build de produção OK.
-- [ ] Homologação manual em ambiente isolado — **bloqueada**: o Supabase local exige Docker, e o usuário de desenvolvimento não tem acesso ao daemon nesta máquina. O fallback (script restrito à reserva sintética no banco compartilhado) só com aprovação explícita (ver plano técnico).
-- [ ] Aplicação das migrations em produção (Management API), merge em `main` e deploy — só após revisão dos resultados e autorização.
+- [x] Migrations `20261209120000` e `20261209120100` aplicadas em produção via Management API, cada uma em transação explícita (autorizado pelo responsável em 2026-12-09; não existe banco local de teste). Antes/depois: `reloptions` da view = NULL (sem `security_invoker` a perder), grants preservados, distribuição de status da view **idêntica**, 96 respostas históricas intactas com metadados NULL. Tipos regenerados do banco: bloco `hotel_replies` e enum `reply_origin` idênticos à versão editada (as demais diferenças são de estilo do CLI ou do schema `public` do TripQuote, mantidas fora do diff).
+- [x] Homologação contra o banco real com `src/lib/jobs/__integration__/homologacao-m14.manual.ts`:
+  - dados 100% sintéticos (domínio `.invalid`) e jobs restritos às reservas sintéticas (`somenteReservationIds`, nunca exposto por rota HTTP);
+  - Microsoft Graph **simulado** por interceptação de `fetch` (35 chamadas, nenhuma real), com credenciais Graph/OpenAI/Tavily sobrescritas no processo e qualquer host fora do Supabase bloqueado;
+  - **18/18 verificações OK**: view `EMAIL_NAO_ENCONTRADO`; recusa no chokepoint; cobrança com e sem broker, com broker com erro e com broker + 3 cobranças (sem `sla_esgotado`); destinatário obsoleto notificado uma vez em duas execuções; leitura continuando após a suspensão; origem hotel/broker/indeterminada com remetente/nome/assunto; dedup; CHECK de coerência; cascata dupla (CASCADE + SET NULL) na limpeza;
+  - limpeza conferida (zero resíduo), registrada em `audit_log` (`homologacao_m14_inicio`/`_limpeza`); o broker sintético foi removido via Management API, porque o service_role não tem DELETE em `brokers`.
+- [ ] Merge em `main` e deploy — só após revisão dos resultados e autorização.
 
 **Critérios de aceite** (PRD M14 §3.7, §4.5, §5.6) cobertos por testes automatizados:
 - sem envio ao broker → cobrança normal; envio bem-sucedido → sem cobrança nem `sla_esgotado`; falha no envio ao broker → cobrança normal; reservas históricas encaminhadas ao broker contempladas; respostas de hotel e broker continuam processadas; histórico intacto;
@@ -431,7 +436,7 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 
 **Impacto medido em produção (consultas somente leitura, 2026-12-09):** 9 reservas com envio bem-sucedido ao broker; 2 ainda `AGUARDANDO_RESPOSTA` (1 ainda seria cobrada pelo job atual). A recriação da view muda o status de 0 reservas hoje. Nenhuma reserva aguardando com destinatário obsoleto (21 e-mails obsoletos cadastrados). 96 respostas históricas ficarão com metadados NULL.
 
-**Implantação (após autorização):** (1) migration `20261209120000` (aditiva, compatível com o código atual); (2) merge + deploy; (3) migration `20261209120100`; regenerar `src/lib/supabase/types.ts` a partir do banco e conferir com a versão editada à mão. Fazer o deploy fora da janela dos crons (10:00–12:00 UTC). **Rollback:** Instant Rollback da Vercel/revert; view via `supabase/rollback/20261209120100_audit_status_pre_m14.sql`; colunas/enum novos são aditivos e podem permanecer (remoção só com aprovação explícita).
+**Implantação:** as duas migrations já estão em produção e são compatíveis com o código hoje em produção (colunas nullable sem uso pelo código antigo; view com o mesmo contrato de colunas). Falta merge + deploy, que ativa RF01/RF02/RF03 no código. Fazer o deploy fora da janela dos crons (10:00–12:00 UTC). **Rollback:** Instant Rollback da Vercel/revert; view via `supabase/rollback/20261209120100_audit_status_pre_m14.sql`; colunas/enum novos são aditivos e podem permanecer (remoção só com aprovação explícita).
 
 ---
 
