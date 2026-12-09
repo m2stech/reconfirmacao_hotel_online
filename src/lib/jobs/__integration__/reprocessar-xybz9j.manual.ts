@@ -53,6 +53,7 @@ const envio: EnvioParaBuscaDeResposta = {
   assunto: "Reservation confirmation - Universal's Endless Summer Resort - Dockside Inn and Suites - Checkin: 22/11/2026",
   localizador: LOCALIZADOR,
   dataEnvio: "2026-11-03T21:18:56.870924+00:00",
+  origem: "hotel",
 };
 
 const reserva: DadosReservaParaIA = {

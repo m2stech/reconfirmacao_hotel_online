@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
 import type { DadosReservaParaIA } from "@/lib/openai/client";
 import type { EnvioParaBuscaDeResposta } from "@/lib/graph/read-mail";
+import type { ContatosParaOrigem } from "./origin";
 
 type TypedClient = SupabaseClient<Database>;
 
@@ -16,6 +17,8 @@ export type ReservaPendenteDeResposta = {
    * e-mail, mas só em resposta à thread do broker, nunca na do hotel.
    */
   envios: EnvioParaBuscaDeResposta[];
+  /** Contatos conhecidos do hotel e do broker — só para desempate de origem (M14 RF03). */
+  contatosParaOrigem: ContatosParaOrigem;
   dadosParaIA: DadosReservaParaIA;
   createdByEnvioOriginal: string | null;
 };
@@ -76,13 +79,32 @@ export async function listarReservasAguardandoResposta(
   // Broker" é uma ação manual e repetível do consultor (ver
   // `enviar-para-broker/route.ts`), então pode haver mais de um por reserva;
   // só o mais recente importa para localizar a resposta mais atual.
+  // M14: só envios bem-sucedidos — um envio com erro nunca chegou ao Graph
+  // (sem conversa/ids), e a busca por ele casaria só por assunto, atribuindo
+  // ao broker uma resposta que não pode ter vindo dele.
   const { data: enviosBroker, error: erroEnviosBroker } = await supabase
     .schema("reconfirmacao")
     .from("broker_sends")
-    .select("reservation_id, destinatario, assunto, graph_conversation_id, internet_message_id, graph_message_id, created_at")
+    .select("id, reservation_id, destinatario, assunto, graph_conversation_id, internet_message_id, graph_message_id, created_at, brokers(email)")
     .in("reservation_id", reservationIds)
+    .eq("status", "enviado")
     .order("created_at", { ascending: false });
   if (erroEnviosBroker) throw erroEnviosBroker;
+
+  // E-mails cadastrados dos hotéis (todas as classificações): endereço
+  // conhecido do hotel é evidência para o desempate de origem (M14 RF03).
+  const emailsPorHotel = new Map<string, string[]>();
+  if (hotelIds.length > 0) {
+    const { data: emailsHoteis, error: erroEmailsHoteis } = await supabase
+      .schema("reconfirmacao")
+      .from("hotel_emails")
+      .select("hotel_id, email")
+      .in("hotel_id", hotelIds);
+    if (erroEmailsHoteis) throw erroEmailsHoteis;
+    for (const e of emailsHoteis ?? []) {
+      emailsPorHotel.set(e.hotel_id, [...(emailsPorHotel.get(e.hotel_id) ?? []), e.email]);
+    }
+  }
 
   const ultimoEnvioBrokerPorReserva = new Map<string, NonNullable<typeof enviosBroker>[number]>();
   for (const envioBroker of enviosBroker ?? []) {
@@ -107,6 +129,7 @@ export async function listarReservasAguardandoResposta(
         assunto: envio.assunto,
         localizador: reserva.localizador,
         dataEnvio: envio.created_at,
+        origem: "hotel",
       },
     ];
 
@@ -120,14 +143,29 @@ export async function listarReservasAguardandoResposta(
         assunto: envioBroker.assunto,
         localizador: reserva.localizador,
         dataEnvio: envioBroker.created_at,
+        origem: "broker",
+        brokerSendId: envioBroker.id,
       });
     }
+
+    const brokerCadastro = envioBroker
+      ? Array.isArray(envioBroker.brokers)
+        ? envioBroker.brokers[0]
+        : envioBroker.brokers
+      : null;
+    const contatosParaOrigem: ContatosParaOrigem = {
+      emailsHotel: reserva.hotel_id ? emailsPorHotel.get(reserva.hotel_id) ?? [] : [],
+      emailsBroker: envioBroker
+        ? [envioBroker.destinatario, ...(brokerCadastro?.email ? [brokerCadastro.email] : [])]
+        : [],
+    };
 
     resultado.push({
       emailSendId: envio.id,
       reservationId: reserva.id,
       createdByEnvioOriginal: envio.created_by,
       envios: envios_,
+      contatosParaOrigem,
       dadosParaIA: {
         hotel: hotel?.nome ?? "",
         localizador: reserva.localizador,

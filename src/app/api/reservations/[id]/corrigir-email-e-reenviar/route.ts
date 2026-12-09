@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import { enviarReconfirmacaoInicial } from "@/features/email-sends/send";
+import { statusHttpDeFalhaDeEnvio } from "@/features/hotels/contact-eligibility";
 
 const bodySchema = z.object({
   email: z.string().trim().email(),
@@ -115,13 +116,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       hospedes: reserva.hospedes as { nome: string }[],
       hotelNome: hotel.nome,
       hotelPais: pais,
+      hotelId: reserva.hotel_id,
       destinatario: email,
     },
     user.id
   );
 
   if (!resultado.sucesso) {
-    return NextResponse.json({ ok: false, erro: resultado.erro }, { status: 502 });
+    return NextResponse.json({ ok: false, erro: resultado.erro }, { status: statusHttpDeFalhaDeEnvio(resultado) });
   }
 
   // Limpa o override manual (ex. REVISAR setado pelo cálculo automático a

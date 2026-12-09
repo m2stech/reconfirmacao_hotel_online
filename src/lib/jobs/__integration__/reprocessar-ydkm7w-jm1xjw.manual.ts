@@ -58,6 +58,7 @@ const CASOS: Caso[] = [
       assunto: "RE: Confirmação de reserva - Vila Galé Salvador - Checkin: 01/12/2026 - cobrança 1/3",
       localizador: "YDKM7W",
       dataEnvio: "2026-11-26T18:55:20.858747+00:00",
+      origem: "broker",
     },
     reserva: {
       hotel: "Vila Galé Salvador",
@@ -82,6 +83,7 @@ const CASOS: Caso[] = [
       assunto: "Confirmação de reserva - HF Fenix Garden - Checkin: 06/12/2026",
       localizador: "JM1XJW",
       dataEnvio: "2026-11-26T18:58:02.509994+00:00",
+      origem: "broker",
     },
     reserva: {
       hotel: "HF Fenix Garden",

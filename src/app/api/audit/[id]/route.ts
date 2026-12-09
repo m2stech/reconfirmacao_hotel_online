@@ -41,15 +41,17 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     .order("created_at", { ascending: true });
 
   // Qualquer e-mail (confirmado ou sugerido pelo Tavily) já dispara o envio
-  // automático — ver migration 20261026140000. "Sem e-mail" só significa
-  // nenhuma linha em hotel_emails para o hotel, não ausência de confirmação.
+  // automático — ver migration 20261026140000. "Sem e-mail" significa
+  // nenhuma linha *não obsoleta* em hotel_emails (M14 RF02 — obsoleto nunca
+  // é destinatário, então não conta como e-mail disponível).
   let temEmailDisponivel = false;
   if (reserva.hotel_id) {
     const { count } = await supabase
       .schema("reconfirmacao")
       .from("hotel_emails")
       .select("id", { count: "exact", head: true })
-      .eq("hotel_id", reserva.hotel_id);
+      .eq("hotel_id", reserva.hotel_id)
+      .neq("confiabilidade", "obsoleto");
     temEmailDisponivel = (count ?? 0) > 0;
   }
 

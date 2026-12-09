@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ReservaPendenteDeResposta } from "./pending";
-import type { MensagemGraph } from "@/lib/graph/read-mail";
+import type { MensagemEncontrada } from "@/lib/graph/read-mail";
 
 function pendenteBase(overrides: Partial<ReservaPendenteDeResposta> = {}): ReservaPendenteDeResposta {
   return {
@@ -16,8 +16,10 @@ function pendenteBase(overrides: Partial<ReservaPendenteDeResposta> = {}): Reser
         assunto: "Confirmação de reserva",
         localizador: "9QGJZN",
         dataEnvio: "2026-10-01T10:00:00Z",
+        origem: "hotel",
       },
     ],
+    contatosParaOrigem: { emailsHotel: ["reservas@hotel.test"], emailsBroker: [] },
     dadosParaIA: {
       hotel: "Hotel Fictício",
       localizador: "9QGJZN",
@@ -31,7 +33,7 @@ function pendenteBase(overrides: Partial<ReservaPendenteDeResposta> = {}): Reser
   };
 }
 
-function mensagemBase(overrides: Partial<MensagemGraph> = {}): MensagemGraph {
+function mensagemBase(overrides: Partial<MensagemEncontrada> = {}): MensagemEncontrada {
   return {
     id: "msg-1",
     conversationId: "conv-1",
@@ -41,17 +43,19 @@ function mensagemBase(overrides: Partial<MensagemGraph> = {}): MensagemGraph {
     bodyContent: "<p>Reserva confirmada: SIM</p><p>Numero de confirmacao: HCN-1</p><p>Pagamento: Pago</p>",
     bodyPreview: null,
     remetente: "reservas@hotel.test",
+    remetenteNome: null,
     cabecalhoAutoSubmitted: null,
     cabecalhoPrecedence: null,
     cabecalhoInReplyTo: null,
     cabecalhoReferences: null,
+    criterioCorrespondencia: "conversa",
     ...overrides,
   };
 }
 
 async function montarAmbiente(options: {
   pendentes: ReservaPendenteDeResposta[];
-  mensagensPorReserva: Record<string, MensagemGraph[]>;
+  mensagensPorReserva: Record<string, MensagemEncontrada[]>;
   internetIdsConhecidos?: Set<string>;
   persistirMock?: ReturnType<typeof vi.fn>;
 }) {
@@ -204,6 +208,7 @@ describe("processarLoteDeRespostas", () => {
           assunto: "Confirmação de reserva",
           localizador: "9QGJZN",
           dataEnvio: "2026-10-01T10:00:00Z",
+          origem: "hotel",
         },
         {
           destinatario: "broker@hotelbeds.test",
@@ -213,6 +218,8 @@ describe("processarLoteDeRespostas", () => {
           assunto: "Confirmação de reserva",
           localizador: "9QGJZN",
           dataEnvio: "2026-10-03T10:00:00Z",
+          origem: "broker",
+          brokerSendId: "broker-send-1",
         },
       ],
     });
@@ -244,5 +251,123 @@ describe("processarLoteDeRespostas", () => {
     expect(resumo.respostasProcessadas).toBe(1);
     expect(persistirMock).toHaveBeenCalledTimes(1);
     expect(persistirMock.mock.calls[0][1]).toBe("send-1");
+  });
+
+});
+
+describe("M14 RF03 — metadados e origem das respostas", () => {
+  function pendenteComBroker(): ReservaPendenteDeResposta {
+    return pendenteBase({
+      envios: [
+        {
+          destinatario: "reservas@hotel.test",
+          conversationId: "conv-hotel",
+          internetMessageId: "<envio-hotel@snow.test>",
+          graphMessageId: "graph-envio-hotel",
+          assunto: "Confirmação de reserva",
+          localizador: "9QGJZN",
+          dataEnvio: "2026-10-01T10:00:00Z",
+          origem: "hotel",
+        },
+        {
+          destinatario: "broker@broker.test",
+          conversationId: "conv-broker",
+          internetMessageId: "<envio-broker@snow.test>",
+          graphMessageId: "graph-envio-broker",
+          assunto: "Confirmação de reserva",
+          localizador: "9QGJZN",
+          dataEnvio: "2026-10-03T10:00:00Z",
+          origem: "broker",
+          brokerSendId: "broker-send-1",
+        },
+      ],
+      contatosParaOrigem: { emailsHotel: ["reservas@hotel.test"], emailsBroker: ["broker@broker.test"] },
+    });
+  }
+
+  async function ambientePorEnvio(pendente: ReservaPendenteDeResposta, porDestinatario: Record<string, MensagemEncontrada[]>) {
+    vi.resetModules();
+    vi.doMock("./pending", () => ({ listarReservasAguardandoResposta: vi.fn().mockResolvedValue([pendente]) }));
+    vi.doMock("./queries", () => ({ listarInternetMessageIdsConhecidos: vi.fn().mockResolvedValue(new Set()) }));
+    vi.doMock("@/lib/graph/read-mail", () => ({
+      buscarMensagensDaConversa: vi.fn((envio: ReservaPendenteDeResposta["envios"][number]) =>
+        Promise.resolve(porDestinatario[envio.destinatario] ?? [])
+      ),
+    }));
+    const persistirMock = vi.fn().mockResolvedValue({ id: "reply-1" });
+    vi.doMock("./persist", () => ({ persistirInterpretacao: persistirMock }));
+    vi.doMock("@/features/notifications/notify", () => ({ notificar: vi.fn().mockResolvedValue(undefined) }));
+    const { processarLoteDeRespostas } = await import("./process-batch");
+    const resumo = await processarLoteDeRespostas({} as never, { limiteReservas: 10, limiteChamadasIA: 5 });
+    return { resumo, persistirMock };
+  }
+
+  it("resposta do hotel: grava remetente, nome, assunto e origem = hotel", async () => {
+    const pendente = pendenteComBroker();
+    const mensagem = mensagemBase({
+      remetente: "reservas@hotel.test",
+      remetenteNome: "Reservas Hotel Fictício",
+      subject: "RE: Confirmação de reserva",
+      criterioCorrespondencia: "conversa",
+    });
+    const { persistirMock } = await ambientePorEnvio(pendente, { "reservas@hotel.test": [mensagem] });
+
+    expect(persistirMock).toHaveBeenCalledTimes(1);
+    expect(persistirMock.mock.calls[0][1]).toBe("send-1");
+    expect(persistirMock.mock.calls[0][2]).toMatchObject({
+      internetMessageId: "<msg-1@hotel.test>",
+      recebidoEm: "2026-10-02T10:00:00Z",
+      remetenteEmail: "reservas@hotel.test",
+      remetenteNome: "Reservas Hotel Fictício",
+      assunto: "RE: Confirmação de reserva",
+      origem: "hotel",
+      brokerSendId: null,
+    });
+  });
+
+  it("resposta do broker na conversa do broker: origem = broker com o broker_send correlacionado, ainda contra o email_send do hotel", async () => {
+    const pendente = pendenteComBroker();
+    const mensagem = mensagemBase({
+      id: "msg-broker",
+      internetMessageId: "<msg-broker@broker.test>",
+      remetente: "broker@broker.test",
+      remetenteNome: "Broker Fictício",
+      criterioCorrespondencia: "conversa",
+    });
+    const { persistirMock } = await ambientePorEnvio(pendente, { "broker@broker.test": [mensagem] });
+
+    expect(persistirMock.mock.calls[0][1]).toBe("send-1");
+    expect(persistirMock.mock.calls[0][2]).toMatchObject({ origem: "broker", brokerSendId: "broker-send-1", remetenteNome: "Broker Fictício" });
+  });
+
+  it("mensagem casada só por assunto nas duas conversas, remetente desconhecido: grava uma vez, origem = indeterminada", async () => {
+    const pendente = pendenteComBroker();
+    const mensagem = mensagemBase({ remetente: "no-reply@helpdesk.test", criterioCorrespondencia: "assunto" });
+    const { resumo, persistirMock } = await ambientePorEnvio(pendente, {
+      "reservas@hotel.test": [mensagem],
+      "broker@broker.test": [mensagem],
+    });
+
+    expect(resumo.mensagensEncontradas).toBe(1);
+    expect(persistirMock).toHaveBeenCalledTimes(1);
+    expect(persistirMock.mock.calls[0][2]).toMatchObject({ origem: "indeterminada", brokerSendId: null });
+  });
+
+  it("leitura de respostas continua para reserva com cobrança suspensa (envio ao broker): respostas do hotel e do broker processadas", async () => {
+    const pendente = pendenteComBroker();
+    const doHotel = mensagemBase({ id: "h", internetMessageId: "<h@hotel.test>", receivedDateTime: "2026-10-04T10:00:00Z" });
+    const doBroker = mensagemBase({
+      id: "b",
+      internetMessageId: "<b@broker.test>",
+      remetente: "broker@broker.test",
+      receivedDateTime: "2026-10-05T10:00:00Z",
+    });
+    const { resumo, persistirMock } = await ambientePorEnvio(pendente, {
+      "reservas@hotel.test": [doHotel],
+      "broker@broker.test": [doBroker],
+    });
+
+    expect(resumo.respostasProcessadas).toBe(2);
+    expect(persistirMock.mock.calls.map((c) => c[2].origem)).toEqual(["hotel", "broker"]);
   });
 });

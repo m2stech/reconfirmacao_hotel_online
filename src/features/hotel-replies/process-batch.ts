@@ -15,6 +15,7 @@ import { listarReservasAguardandoResposta } from "./pending";
 import { listarInternetMessageIdsConhecidos } from "./queries";
 import { interpretarResposta } from "./interpret";
 import { persistirInterpretacao } from "./persist";
+import { determinarOrigem, type CorrespondenciaDeMensagem } from "./origin";
 import { htmlParaTexto } from "./text";
 
 type TypedClient = SupabaseClient<Database>;
@@ -88,20 +89,31 @@ export async function processarLoteDeRespostas(
       // se houver) — a resposta definitiva pode chegar em qualquer uma
       // delas. Deduplica por internetMessageId: a mesma mensagem pode ser
       // encontrada mais de uma vez se mais de uma busca a corresponder.
-      const mensagensPorId = new Map<string, Awaited<ReturnType<typeof buscarMensagensDaConversa>>[number]>();
+      // M14 RF03: além de deduplicar, acumula por mensagem todas as
+      // conversas (hotel/broker) e critérios com que ela casou — base da
+      // origem da resposta (`origin.ts`), sem IA adicional.
+      type Encontrada = Awaited<ReturnType<typeof buscarMensagensDaConversa>>[number];
+      const mensagensPorId = new Map<string, { mensagem: Encontrada; correspondencias: CorrespondenciaDeMensagem[] }>();
       for (const envio of pendente.envios) {
         const encontradas = await buscarMensagensDaConversa(envio, internetIdsConhecidos);
         for (const mensagem of encontradas) {
           const chave = mensagem.internetMessageId ?? mensagem.id;
-          if (!mensagensPorId.has(chave)) mensagensPorId.set(chave, mensagem);
+          const correspondencia: CorrespondenciaDeMensagem = {
+            origem: envio.origem,
+            criterio: mensagem.criterioCorrespondencia,
+            brokerSendId: envio.brokerSendId ?? null,
+          };
+          const existente = mensagensPorId.get(chave);
+          if (existente) existente.correspondencias.push(correspondencia);
+          else mensagensPorId.set(chave, { mensagem, correspondencias: [correspondencia] });
         }
       }
       const mensagens = [...mensagensPorId.values()].sort((a, b) =>
-        (a.receivedDateTime ?? "").localeCompare(b.receivedDateTime ?? "")
+        (a.mensagem.receivedDateTime ?? "").localeCompare(b.mensagem.receivedDateTime ?? "")
       );
       resumo.mensagensEncontradas += mensagens.length;
 
-      for (const mensagem of mensagens) {
+      for (const { mensagem, correspondencias } of mensagens) {
         if (resumo.chamadasIA >= opcoes.limiteChamadasIA) {
           resumo.circuitBreakerAcionado = true;
           break;
@@ -124,10 +136,20 @@ export async function processarLoteDeRespostas(
 
         if (!mensagem.internetMessageId) continue;
 
+        const { origem, brokerSendId } = determinarOrigem(correspondencias, mensagem.remetente, pendente.contatosParaOrigem);
+
         await persistirInterpretacao(
           supabase,
           pendente.emailSendId,
-          { internetMessageId: mensagem.internetMessageId, recebidoEm: mensagem.receivedDateTime ?? new Date().toISOString() },
+          {
+            internetMessageId: mensagem.internetMessageId,
+            recebidoEm: mensagem.receivedDateTime ?? new Date().toISOString(),
+            remetenteEmail: mensagem.remetente || null,
+            remetenteNome: mensagem.remetenteNome,
+            assunto: mensagem.subject,
+            origem,
+            brokerSendId,
+          },
           resultado
         );
         internetIdsConhecidos.add(mensagem.internetMessageId);

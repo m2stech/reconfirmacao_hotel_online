@@ -1,6 +1,6 @@
 # PLAN — Reconfirmação de Hotéis (Web)
 
-> **Status: CONCLUÍDO (2026-10-26).** Milestones 0–11 e 13 entregues e em produção (`reconfirmacao-hotel-online.vercel.app`); Milestone 12 (migração de histórico) permanece opcional, fora do escopo de lançamento, e não foi iniciado. Restam só duas ações fora do alcance deste repositório, pendentes de execução manual pelo usuário: Redirect URLs de produção no Supabase (mudança de infraestrutura compartilhada com o TripQuote) e budget alert na OpenAI/Tavily — ambas documentadas no Milestone 13. Este arquivo passa a ser histórico de referência; melhorias e débitos técnicos pós-lançamento entram em `docs/CHANGELOG.md`.
+> **Status: CONCLUÍDO (2026-10-26).** Milestones 0–11 e 13 entregues e em produção (`reconfirmacao-hotel-online.vercel.app`); Milestone 12 (migração de histórico) permanece opcional, fora do escopo de lançamento, e não foi iniciado. Restam só duas ações fora do alcance deste repositório, pendentes de execução manual pelo usuário: Redirect URLs de produção no Supabase (mudança de infraestrutura compartilhada com o TripQuote) e budget alert na OpenAI/Tavily — ambas documentadas no Milestone 13. Este arquivo passa a ser histórico de referência; melhorias e débitos técnicos pós-lançamento entram em `docs/CHANGELOG.md`. Exceção: milestones pós-produção com PRD próprio (a partir do M14, 2026-12) também são registrados aqui.
 
 Plano de construção em milestones, derivado de `docs/PRD.md` e `CLAUDE.md`. Cada milestone é incremental, testável e termina com um commit. Ordem: **setup → interface (com dados mockados) → backend real → integrações externas → jobs assíncronos → deploy**, conforme pedido — a UI nasce primeiro, navegável e visualmente completa, e o backend vai substituindo os mocks por trás dela sem redesenhar telas.
 
@@ -407,6 +407,31 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 **Nota sobre o deploy já existente:** o projeto já estava publicado desde o Milestone 10 em `reconfirmacao-hotel-online.vercel.app` (deploy feito só para validar o limite de Cron Jobs do plano Hobby). Nesta sessão o diretório local foi linkado a esse mesmo projeto Vercel (`vercel link`) — nenhum projeto novo foi criado.
 
 **Commit final:** `chore: checklist de produção e deploy inicial`
+
+---
+
+## Milestone 14 — Correções operacionais e integridade do fluxo de reconfirmação (pós-produção)
+
+**Branch:** `feat/m14-operational-fixes` · **Origem:** PRD M14 (08/12/2026), diagnóstico da equipe de Produtos da BV Group · **Status:** implementado e testado na branch; homologação manual em ambiente isolado, aplicação das migrations em produção, merge e deploy **pendentes de autorização explícita** do responsável.
+
+**Objetivo:** corrigir problemas operacionais imediatos (cobranças indevidas após envio ao broker, uso de contato obsoleto) e preparar `hotel_replies` para a exportação completa do histórico (M17).
+
+**Escopo e entregáveis:**
+- [x] **RF01 — Suspensão de cobranças após envio ao broker.** `src/features/brokers/cobranca-suspensa.ts` (regra derivada de `broker_sends.status = 'enviado'`, retroativa, sem migration); `collection-pending.ts` exclui suspensas já na query, com seleção paginada/ordenada (sem starvation); `collection.ts` verifica antes do ramo de SLA e, por último, imediatamente antes do Graph. `pending.ts` passa a usar só envios bem-sucedidos ao broker como conversa candidata. Linha informativa no detalhe da reserva.
+- [x] **RF02 — Contatos obsoletos.** `src/features/hotels/contact-eligibility.ts`; chokepoint em `send.ts` (recusa antes do Graph, sem gravar `email_sends`); 409 em `reenviar`, `responder`, `enviar-com-email-manual`, `corrigir-email-e-reenviar`; import e envio em massa via `escolherEmailElegivel` (regras confirmado/sugerido preservadas); `/api/audit/[id]` ignora obsoletos; cobrança com destinatário obsoleto é pulada (sem trocar destinatário, sem incrementar) e notificada uma vez (`erro_envio`). Migration `20261209120100` recria `audit_status` (definição viva) para que hotel só com obsoletos fique `EMAIL_NAO_ENCONTRADO`.
+- [x] **RF03 — Metadados de respostas.** Migration `20261209120000` (aditiva, nullable): `remetente_email`, `remetente_nome`, `assunto`, `origem` (enum `reply_origin`), `broker_send_id`. Captura em `read-mail.ts` (nome de exibição + critério de correspondência), `pending.ts` (origem de cada conversa + contatos para desempate), `origin.ts` (regra determinística), `process-batch.ts`/`persist.ts`. Sem backfill (dado inexistente no banco), sem IA adicional.
+- [x] Testes de regressão (Vitest, mocks/dados sintéticos): 196 testes, incluindo `collection.test.ts`, `collection-pending.test.ts`, `contact-eligibility.test.ts`, `send.test.ts`, `origin.test.ts`, `pending.test.ts`, `persist.test.ts` e casos novos em `batch-send`, `read-mail` e `process-batch`. Typecheck, lint e build de produção OK.
+- [ ] Homologação manual em ambiente isolado — **bloqueada**: o Supabase local exige Docker, e o usuário de desenvolvimento não tem acesso ao daemon nesta máquina. O fallback (script restrito à reserva sintética no banco compartilhado) só com aprovação explícita (ver plano técnico).
+- [ ] Aplicação das migrations em produção (Management API), merge em `main` e deploy — só após revisão dos resultados e autorização.
+
+**Critérios de aceite** (PRD M14 §3.7, §4.5, §5.6) cobertos por testes automatizados:
+- sem envio ao broker → cobrança normal; envio bem-sucedido → sem cobrança nem `sla_esgotado`; falha no envio ao broker → cobrança normal; reservas históricas encaminhadas ao broker contempladas; respostas de hotel e broker continuam processadas; histórico intacto;
+- obsoleto nunca selecionado automaticamente nem por e-mail digitado; classificação verificada no envio; sem contato elegível, nada é enviado; nenhum contato excluído; confirmado/sugerido inalterados;
+- metadados gravados em novas respostas; hotel/broker diferenciados com evidência; ambíguas como `indeterminada`; históricos acessíveis (NULL); dedup inalterada; nenhuma chamada nova à OpenAI.
+
+**Impacto medido em produção (consultas somente leitura, 2026-12-09):** 9 reservas com envio bem-sucedido ao broker; 2 ainda `AGUARDANDO_RESPOSTA` (1 ainda seria cobrada pelo job atual). A recriação da view muda o status de 0 reservas hoje. Nenhuma reserva aguardando com destinatário obsoleto (21 e-mails obsoletos cadastrados). 96 respostas históricas ficarão com metadados NULL.
+
+**Implantação (após autorização):** (1) migration `20261209120000` (aditiva, compatível com o código atual); (2) merge + deploy; (3) migration `20261209120100`; regenerar `src/lib/supabase/types.ts` a partir do banco e conferir com a versão editada à mão. Fazer o deploy fora da janela dos crons (10:00–12:00 UTC). **Rollback:** Instant Rollback da Vercel/revert; view via `supabase/rollback/20261209120100_audit_status_pre_m14.sql`; colunas/enum novos são aditivos e podem permanecer (remoção só com aprovação explícita).
 
 ---
 

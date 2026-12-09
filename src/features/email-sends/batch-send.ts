@@ -10,6 +10,7 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
+import { escolherEmailElegivel } from "@/features/hotels/contact-eligibility";
 import { enviarReconfirmacaoInicial } from "./send";
 
 type TypedClient = SupabaseClient<Database>;
@@ -71,7 +72,9 @@ export async function enviarReconfirmacoesPendentes(
       continue;
     }
 
-    const emailHotel = (hotel.hotel_emails ?? []).find((e) => e.confiabilidade === "confirmado");
+    // Regra vigente do envio em massa: só `confirmado` (M14 preserva; nunca
+    // `obsoleto`). Divergência com o import, que aceita `sugerido` — M15.
+    const emailHotel = escolherEmailElegivel(hotel.hotel_emails ?? [], { aceitarSugerido: false });
     if (!emailHotel) {
       resumo.semEmailConfirmado += 1;
       continue;
@@ -93,6 +96,7 @@ export async function enviarReconfirmacoesPendentes(
         hospedes: hospedesArray.map((h) => ({ nome: h.nome ?? "" })),
         hotelNome: hotel.nome,
         hotelPais: hotel.pais,
+        hotelId: reserva.hotel_id,
         destinatario: emailHotel.email,
       },
       userId

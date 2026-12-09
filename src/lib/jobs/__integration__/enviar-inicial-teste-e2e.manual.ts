@@ -42,6 +42,7 @@ async function main() {
       hospedes: [{ nome: "Hóspede Fictício Um" }, { nome: "Hóspede Fictício Dois" }],
       hotelNome: "Hotel Fictício Praia Azul",
       hotelPais: "Brasil",
+      hotelId: null, // script legado: destinatário é a conta de teste, fora de hotel_emails
       destinatario: DESTINATARIO_TESTE,
     },
     SYSTEM_USER_ID

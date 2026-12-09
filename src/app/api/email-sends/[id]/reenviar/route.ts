@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { buscarEnvioPorId } from "@/features/email-sends/queries";
 import { reenviarEmail } from "@/features/email-sends/send";
+import { statusHttpDeFalhaDeEnvio } from "@/features/hotels/contact-eligibility";
 
 type ReenviarBody = {
   destinatario?: string;
@@ -33,7 +34,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const { data: reserva, error: erroReserva } = await supabase
     .schema("reconfirmacao")
     .from("reservations")
-    .select("localizador")
+    .select("localizador, hotel_id")
     .eq("id", envioOriginal.reservation_id)
     .single();
   if (erroReserva || !reserva) {
@@ -49,6 +50,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     {
       reservationId: envioOriginal.reservation_id,
       localizador: reserva.localizador,
+      hotelId: reserva.hotel_id,
       destinatario,
       assunto,
       corpoHtml: envioOriginal.corpo_html,
@@ -58,7 +60,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   );
 
   if (!resultado.sucesso) {
-    return NextResponse.json({ ok: false, erro: resultado.erro, emailSendId: resultado.emailSendId }, { status: 502 });
+    // Destinatário obsoleto (M14 RF02) é recusado antes do Graph pelo
+    // chokepoint de `send.ts` — 409, nada enviado nem registrado.
+    return NextResponse.json(
+      { ok: false, erro: resultado.erro, emailSendId: resultado.emailSendId },
+      { status: statusHttpDeFalhaDeEnvio(resultado) }
+    );
   }
 
   return NextResponse.json({ ok: true, emailSendId: resultado.emailSendId });

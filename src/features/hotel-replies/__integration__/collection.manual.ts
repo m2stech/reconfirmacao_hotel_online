@@ -94,6 +94,7 @@ async function main() {
         hospedes: reserva.hospedes as { nome: string }[],
         hotelNome: hotel.nome,
         hotelPais: hotel.pais,
+        hotelId: hotel.id,
         destinatario: destinatarioTeste,
       },
       process.env.TESTE_PROFILE_ID

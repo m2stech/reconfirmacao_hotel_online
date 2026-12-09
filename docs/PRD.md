@@ -125,6 +125,13 @@ Requisitos de acesso:
 - Múltiplas operadoras/tenants (o sistema é para a Snow; multi-tenant não é requisito agora).
 - App mobile nativo (web responsivo é suficiente para o caso de uso).
 
+
+### 4.4 Regras introduzidas pós-produção (M14 — 2026-12)
+
+1. **Suspensão de cobrança ao hotel após envio ao broker.** Uma reserva com ao menos um envio **bem-sucedido** ao broker (`broker_sends.status = 'enviado'`) deixa de ser elegível para as cobranças automáticas ao hotel (1/3, 2/3, 3/3) e para a notificação de esgotamento de SLA, independentemente de quantas cobranças já foram feitas. Envio ao broker com falha não suspende nada. A regra é derivada do registro de envio, portanto vale também para reservas encaminhadas antes do M14, sem ação manual e sem alterar o histórico. Não é um status: a reserva continua `AGUARDANDO_RESPOSTA`, e a leitura/interpretação de respostas do hotel e do broker, a atualização de status, o histórico e as ações manuais seguem normalmente. Limitação aceita: uma cobrança cujo envio ao Microsoft Graph já foi iniciado no mesmo instante de um envio ao broker não pode ser recolhida (a última verificação é feita imediatamente antes da chamada ao Graph).
+2. **E-mail de contato `obsoleto` nunca é destinatário** de nenhum fluxo de reconfirmação (envio inicial automático, envio em massa, reenvio, resposta na thread, cobrança automática, envio manual). A classificação é verificada no backend no momento do envio. Sem contato elegível, nada é enviado e a reserva fica com o status existente `EMAIL_NAO_ENCONTRADO` (quando ainda não houve envio) ou, na cobrança, o consultor é notificado uma única vez; a cobrança nunca troca de destinatário sozinha. A regularização é pelo fluxo explícito "Corrigir e-mail e país". As regras de confirmado/sugerido de cada fluxo foram preservadas; a revisão ampla dos critérios de contato é escopo do M15.
+3. **Metadados das respostas recebidas.** Cada nova resposta registra, quando disponível, o endereço e o nome de exibição do remetente, o assunto e a **origem** (`hotel`, `broker` ou `indeterminada`), além do envio ao broker correlacionado quando a origem é broker. A origem vem dos vínculos entre a mensagem e a comunicação que originou a tratativa (conversationId, In-Reply-To/References, assunto), nunca só do domínio/endereço do remetente; o remetente exato só desempata quando hotel e broker casam apenas por assunto, e um remetente associado aos dois resulta em `indeterminada`. Não há IA adicional para isso. Respostas anteriores ao M14 ficam com esses campos vazios (não capturados), sem preenchimento retroativo.
+
 ---
 
 ## 5. Arquitetura técnica proposta

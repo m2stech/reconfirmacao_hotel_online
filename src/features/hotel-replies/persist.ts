@@ -3,12 +3,21 @@ import type { Database } from "@/lib/supabase/types";
 import { simNaoParaBooleano } from "./mapping";
 import type { ResultadoInterpretacao } from "./interpret";
 import { registrarResposta } from "./queries";
+import type { OrigemResposta } from "./origin";
 
 type TypedClient = SupabaseClient<Database>;
 
 export type MensagemGraphParaPersistencia = {
   internetMessageId: string;
   recebidoEm: string;
+  // M14 RF03 — metadados da mensagem recebida. Opcionais: chamadas antigas
+  // (scripts de reprocessamento manual) continuam válidas e gravam NULL
+  // ("não capturado"), nunca um valor inventado.
+  remetenteEmail?: string | null;
+  remetenteNome?: string | null;
+  assunto?: string | null;
+  origem?: OrigemResposta | null;
+  brokerSendId?: string | null;
 };
 
 /**
@@ -30,6 +39,11 @@ export async function persistirInterpretacao(
     email_send_id: emailSendId,
     internet_message_id: mensagem.internetMessageId,
     recebido_em: mensagem.recebidoEm,
+    remetente_email: mensagem.remetenteEmail || null,
+    remetente_nome: mensagem.remetenteNome || null,
+    assunto: mensagem.assunto ?? null,
+    origem: mensagem.origem ?? null,
+    broker_send_id: mensagem.origem === "broker" ? mensagem.brokerSendId ?? null : null,
     corpo_texto: corpoTexto,
     metodo_interpretacao: metodo,
     reserva_confirmada: simNaoParaBooleano(analise.reserva_confirmada),

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { enviarReconfirmacaoInicial } from "@/features/email-sends/send";
+import { statusHttpDeFalhaDeEnvio } from "@/features/hotels/contact-eligibility";
 
 const bodySchema = z.object({
   email: z.string().trim().email(),
@@ -79,6 +80,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // unique(hotel_id, email) pode falhar em corrida (dois consultores
   // confirmando o mesmo hotel) ou duplo-clique — não é uma falha real,
   // o e-mail já está confirmado no banco, então segue para o envio.
+  // Exceção (M14 RF02): se o endereço já existe como `obsoleto`, o insert
+  // falha pelo mesmo motivo mas o e-mail continua obsoleto — o chokepoint
+  // de `send.ts` recusa o envio antes do Graph (409 abaixo). Reativar um
+  // obsoleto só pelo fluxo explícito "Corrigir e-mail e país".
   const erroEhDuplicataDeEmail = erroEmail?.code === "23505";
   if (erroEmail && !erroEhDuplicataDeEmail) {
     return NextResponse.json({ ok: false, erro: "Falha ao salvar e-mail do hotel." }, { status: 500 });
@@ -98,13 +103,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       hospedes: reserva.hospedes as { nome: string }[],
       hotelNome: hotel.nome,
       hotelPais: hotel.pais,
+      hotelId: reserva.hotel_id,
       destinatario: email,
     },
     user.id
   );
 
   if (!resultado.sucesso) {
-    return NextResponse.json({ ok: false, erro: resultado.erro }, { status: 502 });
+    return NextResponse.json({ ok: false, erro: resultado.erro }, { status: statusHttpDeFalhaDeEnvio(resultado) });
   }
 
   return NextResponse.json({ ok: true, emailSendId: resultado.emailSendId });
