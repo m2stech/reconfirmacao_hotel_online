@@ -414,7 +414,7 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 
 **Branch:** `feat/m14-operational-fixes` · **Origem:** PRD M14 (08/12/2026), diagnóstico da equipe de Produtos da BV Group · **Status: CONCLUÍDO (2026-12-09).** Migrations aplicadas em produção; homologação contra o banco real concluída (18/18); merge em `main` (`1a78dd6`) e deploy de produção confirmados.
 
-**Objetivo:** corrigir problemas operacionais imediatos (cobranças indevidas após envio ao broker, uso de contato obsoleto) e preparar `hotel_replies` para a exportação completa do histórico (M17).
+**Objetivo:** corrigir problemas operacionais imediatos (cobranças indevidas após envio ao broker, uso de contato obsoleto) e preparar `hotel_replies` para a exportação completa do histórico (M16).
 
 **Escopo e entregáveis:**
 - [x] **RF01 — Suspensão de cobranças após envio ao broker.** `src/features/brokers/cobranca-suspensa.ts` (regra derivada de `broker_sends.status = 'enviado'`, retroativa, sem migration); `collection-pending.ts` exclui suspensas já na query, com seleção paginada/ordenada (sem starvation); `collection.ts` verifica antes do ramo de SLA e, por último, imediatamente antes do Graph. `pending.ts` passa a usar só envios bem-sucedidos ao broker como conversa candidata. Linha informativa no detalhe da reserva.
@@ -437,6 +437,30 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 **Impacto medido em produção (consultas somente leitura, 2026-12-09):** 9 reservas com envio bem-sucedido ao broker; 2 ainda `AGUARDANDO_RESPOSTA` (1 ainda seria cobrada pelo job atual). A recriação da view muda o status de 0 reservas hoje. Nenhuma reserva aguardando com destinatário obsoleto (21 e-mails obsoletos cadastrados). 96 respostas históricas ficarão com metadados NULL.
 
 **Implantação:** as duas migrations já estão em produção e são compatíveis com o código hoje em produção (colunas nullable sem uso pelo código antigo; view com o mesmo contrato de colunas). Merge e deploy concluídos em 2026-12-09, fora da janela dos crons (10:00–12:00 UTC). Os primeiros crons sob o código novo são os de 2026-12-10. **Rollback:** Instant Rollback da Vercel/revert; view via `supabase/rollback/20261209120100_audit_status_pre_m14.sql`; colunas/enum novos são aditivos e podem permanecer (remoção só com aprovação explícita).
+
+## Milestone 15 — Identificação de reservas, deduplicação e múltiplas acomodações
+
+**Branch:** `feat/m15-reservation-identity` · **Origem:** PRD M15 (09/12/2026) · **Status: IMPLEMENTADO, migrations em produção; aguardando usuário de teste** para homologar no banco compartilhado, e depois merge e deploy.
+
+**Objetivo:** identificar a reserva por Agência + Hotel + Localizador + Check-in + Check-out + Fornecedor, deduplicar por assinatura determinística garantida no banco e preservar todas as acomodações (1:N, com quantidade de quartos) no e-mail, na interpretação por IA e na correlação de respostas, sem alterar o comportamento do M14. Regras de produto: PRD §4.5. Detalhe técnico, testes e procedimento de implantação/rollback: entrada de 2026-12-09 no `docs/CHANGELOG.md`.
+
+**Entregáveis:**
+- [x] Migrations `20261209130000` (identidade, `reservation_rooms`, `respostas_ambiguas`, funções, RPC, grants, triggers, backfill), `20261209130100` (`hotel_replies.confirmacoes_acomodacoes`) e `20261209130200` (view `audit_status`), com rollbacks em `supabase/rollback/`.
+- [x] Import por linha → agrupamento → classificação no banco; confirm reprocessando o arquivo; e-mail só para reserva criada; flag `IMPORTACAO_SUSPENSA`.
+- [x] E-mail por acomodação (corpo simples inalterado), cobrança com período, IA com acomodações e acúmulo de confirmações parciais, leitura de `REVISAR` parcial.
+- [x] Correlação global de respostas com registro e notificação única de ambíguas.
+- [x] Interface (preview, dashboard, detalhe, exportação, PDF mínimo).
+- [x] Testes: 316 (35 arquivos), typecheck, lint, build; SQL validado em PGlite (102/102); revisões `supabase-rls-reviewer`, `ai-prompt-guard` e `code-reviewer`, com os achados corrigidos ou registrados como débito.
+- [x] Migrations `20261209130000`, `130100` e `130200` aplicadas em produção via Management API numa única transação explícita (autorizado pelo responsável em 2026-12-09, 19:51 UTC, fora da janela dos crons). Definição viva da view conferida idêntica ao rollback salvo antes de aplicar. Antes/depois: 84 reservas, 177 envios, 96 respostas, 13 envios ao broker inalterados; hash e distribuição de status da view **idênticos**; 84 acomodações legadas (1 por reserva, quantidade NULL); constraint antiga removida e índice de identidade criado; `reloptions` NULL e grants da view preservados; INSERT de `authenticated` revogado em `reservations`, `reservation_rooms` e `hotel_replies`; `importar_reserva` executável só por `authenticated`; RLS ativo nas tabelas novas.
+- [x] `IMPORTACAO_SUSPENSA=true` definida na Vercel (Production) antes das migrations. O código do M14 ignora a flag, mas a importação antiga falha fechada no INSERT revogado.
+- [ ] Homologação com `homologacao-m15.manual.ts` (autorizada; aguarda o usuário de teste indicado pelo responsável).
+- [ ] Merge e deploy (autorizados, após a homologação). Depois do deploy: smoke test com a flag ativa, então remover `IMPORTACAO_SUSPENSA`.
+
+## Milestone 16 — Exportação completa do histórico em PDF (planejado)
+
+## Milestone 17 — Busca de contatos (Tavily) e critérios de contato confirmado/sugerido (planejado)
+
+## Milestone 18 — Homologação final (planejado)
 
 ---
 

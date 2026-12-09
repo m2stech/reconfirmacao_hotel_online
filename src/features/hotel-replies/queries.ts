@@ -1,3 +1,4 @@
+import { lerTodasAsPaginas } from "@/lib/supabase/paginar";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
 
@@ -52,8 +53,10 @@ export async function listarRespostasDaReserva(supabase: TypedClient, emailSendI
  * em respostas.py).
  */
 export async function listarInternetMessageIdsConhecidos(supabase: TypedClient): Promise<Set<string>> {
-  const { data, error } = await supabase.schema("reconfirmacao").from("hotel_replies").select("internet_message_id");
-
-  if (error) throw error;
-  return new Set((data ?? []).map((linha) => linha.internet_message_id));
+  // Paginado (max_rows = 1000): acima disso mensagens já registradas
+  // voltariam a ser interpretadas (gasto de IA) a cada execução.
+  const linhas = await lerTodasAsPaginas((inicio, fim) =>
+    supabase.schema("reconfirmacao").from("hotel_replies").select("internet_message_id").order("internet_message_id").range(inicio, fim)
+  );
+  return new Set(linhas.map((linha) => linha.internet_message_id));
 }

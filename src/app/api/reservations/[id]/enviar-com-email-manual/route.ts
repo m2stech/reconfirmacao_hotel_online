@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { reservaParaEnvio } from "@/features/email-sends/dto";
 import { enviarReconfirmacaoInicial } from "@/features/email-sends/send";
+import { carregarReserva } from "@/features/reservations/load";
 import { statusHttpDeFalhaDeEnvio } from "@/features/hotels/contact-eligibility";
 
 const bodySchema = z.object({
@@ -31,20 +33,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
   const email = payload.data.email;
 
-  const { data: reserva, error: erroReserva } = await supabase
-    .schema("reconfirmacao")
-    .from("reservations")
-    .select(
-      "id, localizador, localizador_externo, data_checkin, data_checkout, tipo_habitacao, regime_alimentar, fornecedor, hospedes, hotel_id, hotels(nome, pais)"
-    )
-    .eq("id", id)
-    .single();
-
-  if (erroReserva || !reserva) {
+  let reserva;
+  try {
+    reserva = await carregarReserva(supabase, id);
+  } catch {
+    reserva = null;
+  }
+  if (!reserva) {
     return NextResponse.json({ ok: false, erro: "Reserva não encontrada." }, { status: 404 });
   }
-  const hotel = Array.isArray(reserva.hotels) ? reserva.hotels[0] : reserva.hotels;
-  if (!reserva.hotel_id || !hotel) {
+  const hotel = reserva.hotelNome ? { nome: reserva.hotelNome, pais: reserva.hotelPais } : null;
+  if (!reserva.hotelId || !hotel) {
     return NextResponse.json({ ok: false, erro: "Reserva sem hotel vinculado." }, { status: 400 });
   }
 
@@ -71,7 +70,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .schema("reconfirmacao")
     .from("hotel_emails")
     .insert({
-      hotel_id: reserva.hotel_id,
+      hotel_id: reserva.hotelId,
       email,
       fonte: "manual",
       confiabilidade: "confirmado",
@@ -91,21 +90,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const resultado = await enviarReconfirmacaoInicial(
     supabase,
-    {
-      id: reserva.id,
-      localizador: reserva.localizador,
-      localizadorExterno: reserva.localizador_externo,
-      dataCheckin: reserva.data_checkin,
-      dataCheckout: reserva.data_checkout,
-      tipoHabitacao: reserva.tipo_habitacao,
-      regimeAlimentar: reserva.regime_alimentar,
-      fornecedor: reserva.fornecedor,
-      hospedes: reserva.hospedes as { nome: string }[],
-      hotelNome: hotel.nome,
-      hotelPais: hotel.pais,
-      hotelId: reserva.hotel_id,
-      destinatario: email,
-    },
+    reservaParaEnvio(reserva, { nome: hotel.nome, pais: hotel.pais }, email),
     user.id
   );
 

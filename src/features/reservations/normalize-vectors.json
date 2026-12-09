@@ -1,0 +1,107 @@
+[
+  {
+    "caso": "acentos e caixa",
+    "entrada": "Hôtel  Plaza Mayor",
+    "esperado": "HOTEL PLAZA MAYOR"
+  },
+  {
+    "caso": "cedilha e til",
+    "entrada": "Conceição São João",
+    "esperado": "CONCEICAO SAO JOAO"
+  },
+  {
+    "caso": "eñe",
+    "entrada": "Peña Ñandú",
+    "esperado": "PENA NANDU"
+  },
+  {
+    "caso": "NBSP e tab",
+    "entrada": "Hotel Sol\tPraia",
+    "esperado": "HOTEL SOL PRAIA"
+  },
+  {
+    "caso": "quebra de linha CRLF",
+    "entrada": "Linha 1\r\nLinha 2",
+    "esperado": "LINHA 1 LINHA 2"
+  },
+  {
+    "caso": "espaços nas pontas",
+    "entrada": "   abc   ",
+    "esperado": "ABC"
+  },
+  {
+    "caso": "vazio vira null",
+    "entrada": "",
+    "esperado": null
+  },
+  {
+    "caso": "só espaços vira null",
+    "entrada": "  \t ",
+    "esperado": null
+  },
+  {
+    "caso": "null continua null",
+    "entrada": null,
+    "esperado": null
+  },
+  {
+    "caso": "largura total (NFKC)",
+    "entrada": "ＡＢＣ１２３",
+    "esperado": "ABC123"
+  },
+  {
+    "caso": "ligadura (NFKC)",
+    "entrada": "ﬁnca",
+    "esperado": "FINCA"
+  },
+  {
+    "caso": "composto vs decomposto",
+    "entrada": "José",
+    "esperado": "JOSE"
+  },
+  {
+    "caso": "pré-composto",
+    "entrada": "José",
+    "esperado": "JOSE"
+  },
+  {
+    "caso": "espaços unicode variados",
+    "entrada": "a b　c d",
+    "esperado": "A B C D"
+  },
+  {
+    "caso": "zero width space",
+    "entrada": "a​b",
+    "esperado": "A B"
+  },
+  {
+    "caso": "caixa mista ASCII",
+    "entrada": "dLx-Room",
+    "esperado": "DLX-ROOM"
+  },
+  {
+    "caso": "alemão ß preservado",
+    "entrada": "Straße",
+    "esperado": "STRAßE"
+  },
+  {
+    "caso": "ø não ASCII preservado",
+    "entrada": "Søren",
+    "esperado": "SøREN"
+  },
+  {
+    "caso": "pontuação preservada",
+    "entrada": "Room (Tit.) - A/B",
+    "esperado": "ROOM (TIT.) - A/B"
+  },
+  {
+    "caso": "acento grave/circunflexo",
+    "entrada": "Crème brûlée",
+    "esperado": "CREME BRULEE"
+  },
+  {
+    "caso": "dígitos e hífen",
+    "entrada": "9QGJZN-01",
+    "esperado": "9QGJZN-01"
+  }
+]

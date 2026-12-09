@@ -1,6 +1,7 @@
 export type FiltrosAuditoria = {
   status?: string;
   hotel?: string;
+  agencia?: string;
   localizador?: string;
   dataInicio?: string;
   dataFim?: string;
@@ -12,6 +13,7 @@ export function filtrosFromSearchParams(params: URLSearchParams): FiltrosAuditor
   return {
     status: params.get("status") ?? undefined,
     hotel: params.get("hotel") ?? undefined,
+    agencia: params.get("agencia") ?? undefined,
     localizador: params.get("localizador") ?? undefined,
     dataInicio: params.get("dataInicio") ?? undefined,
     dataFim: params.get("dataFim") ?? undefined,
@@ -27,6 +29,7 @@ export function filtrosFromSearchParams(params: URLSearchParams): FiltrosAuditor
 export function aplicarFiltros(query: any, filtros: FiltrosAuditoria) {
   if (filtros.status) query = query.eq("status", filtros.status);
   if (filtros.hotel) query = query.ilike("hotel_nome", `%${filtros.hotel}%`);
+  if (filtros.agencia) query = query.ilike("agencia", `%${filtros.agencia}%`);
   if (filtros.localizador) query = query.ilike("localizador", `%${filtros.localizador}%`);
   if (filtros.pagamento) query = query.ilike("pagamento_manual", `%${filtros.pagamento}%`);
   if (filtros.tipoPendencia) query = query.ilike("tipo_pendencia_manual", `%${filtros.tipoPendencia}%`);

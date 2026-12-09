@@ -36,7 +36,18 @@ export type AuditRow = {
   last_hotel_reply_at: string | null;
   pagamento_manual: string | null;
   tipo_pendencia_manual: string | null;
+  agencia: string | null;
+  qtd_acomodacoes: number | null;
+  /** NULL = quantidade de quartos desconhecida (reserva anterior ao M15). */
+  qtd_quartos: number | null;
+  confirmacao_parcial: boolean | null;
 };
+
+function formatarData(iso: string | null): string {
+  if (!iso) return "—";
+  const [ano, mes, dia] = iso.split("-");
+  return ano && mes && dia ? `${dia}/${mes}/${ano}` : iso;
+}
 
 export function AuditTable() {
   const router = useRouter();
@@ -50,6 +61,7 @@ export function AuditTable() {
   const [reservaAbertaId, setReservaAbertaId] = useState<string | null>(null);
 
   const [filtroHotel, setFiltroHotel] = useState(searchParams.get("hotel") ?? "");
+  const [filtroAgencia, setFiltroAgencia] = useState(searchParams.get("agencia") ?? "");
   const [filtroLocalizador, setFiltroLocalizador] = useState(searchParams.get("localizador") ?? "");
   const [filtroStatus, setFiltroStatus] = useState(searchParams.get("status") ?? "todos");
 
@@ -60,6 +72,7 @@ export function AuditTable() {
       params.set("pagina", String(numeroPagina));
       if (filtroStatus !== "todos") params.set("status", filtroStatus);
       if (filtroHotel) params.set("hotel", filtroHotel);
+      if (filtroAgencia) params.set("agencia", filtroAgencia);
       if (filtroLocalizador) params.set("localizador", filtroLocalizador);
 
       const resposta = await fetch(`/api/audit?${params.toString()}`);
@@ -76,7 +89,7 @@ export function AuditTable() {
       setTotal(dados.total);
       setCarregando(false);
     },
-    [filtroStatus, filtroHotel, filtroLocalizador]
+    [filtroStatus, filtroHotel, filtroAgencia, filtroLocalizador]
   );
 
   useEffect(() => {
@@ -89,7 +102,7 @@ export function AuditTable() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- busca assíncrona de dados ao montar/mudar filtro; setState ocorre dentro do fetch, não sincronamente no corpo do efeito.
     carregarPagina(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtroStatus, filtroHotel, filtroLocalizador]);
+  }, [filtroStatus, filtroHotel, filtroAgencia, filtroLocalizador]);
 
   function aplicarFiltroStatus(valor: string | null) {
     const valorFinal = valor ?? "todos";
@@ -104,6 +117,7 @@ export function AuditTable() {
     const params = new URLSearchParams();
     if (filtroStatus !== "todos") params.set("status", filtroStatus);
     if (filtroHotel) params.set("hotel", filtroHotel);
+    if (filtroAgencia) params.set("agencia", filtroAgencia);
     if (filtroLocalizador) params.set("localizador", filtroLocalizador);
     window.open(`/api/audit/export?${params.toString()}`, "_blank");
   }
@@ -137,6 +151,15 @@ export function AuditTable() {
           />
         </div>
         <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">Agência</span>
+          <Input
+            value={filtroAgencia}
+            onChange={(event) => setFiltroAgencia(event.target.value)}
+            placeholder="Nome da agência"
+            className="w-44"
+          />
+        </div>
+        <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">Localizador</span>
           <Input
             value={filtroLocalizador}
@@ -156,9 +179,11 @@ export function AuditTable() {
             <TableRow>
               <TableHead>Status</TableHead>
               <TableHead>Localizador</TableHead>
+              <TableHead>Agência</TableHead>
               <TableHead>Hotel</TableHead>
               <TableHead>Check-in</TableHead>
               <TableHead>Check-out</TableHead>
+              <TableHead title="Registros de acomodação / quartos efetivos (soma de Habs)">Acomod./Quartos</TableHead>
               <TableHead>Primeiro envio</TableHead>
               <TableHead>Último envio</TableHead>
               <TableHead>Última resposta</TableHead>
@@ -167,13 +192,13 @@ export function AuditTable() {
           <TableBody>
             {carregando ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center text-muted-foreground">
+                <TableCell colSpan={10} className="text-center text-muted-foreground">
                   Carregando...
                 </TableCell>
               </TableRow>
             ) : linhas.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center text-muted-foreground">
+                <TableCell colSpan={10} className="text-center text-muted-foreground">
                   Nenhuma reserva encontrada.
                 </TableCell>
               </TableRow>
@@ -188,11 +213,18 @@ export function AuditTable() {
                     <Badge variant={STATUS_BADGE_VARIANT[linha.status as StatusAuditoria] ?? "outline"}>
                       {STATUS_LABEL[linha.status as StatusAuditoria] ?? linha.status}
                     </Badge>
+                    {linha.confirmacao_parcial ? (
+                      <span className="mt-1 block text-xs text-muted-foreground">Confirmação parcial</span>
+                    ) : null}
                   </TableCell>
                   <TableCell className="font-medium">{linha.localizador}</TableCell>
+                  <TableCell>{linha.agencia ?? "—"}</TableCell>
                   <TableCell>{linha.hotel_nome ?? "—"}</TableCell>
-                  <TableCell>{linha.data_checkin ?? "—"}</TableCell>
-                  <TableCell>{linha.data_checkout ?? "—"}</TableCell>
+                  <TableCell>{formatarData(linha.data_checkin)}</TableCell>
+                  <TableCell>{formatarData(linha.data_checkout)}</TableCell>
+                  <TableCell>
+                    {linha.qtd_acomodacoes ?? "—"} / {linha.qtd_quartos ?? "—"}
+                  </TableCell>
                   <TableCell>{linha.first_email_send_at ? new Date(linha.first_email_send_at).toLocaleDateString("pt-BR") : "—"}</TableCell>
                   <TableCell>{linha.last_email_send_at ? new Date(linha.last_email_send_at).toLocaleDateString("pt-BR") : "—"}</TableCell>
                   <TableCell>{linha.last_hotel_reply_at ? new Date(linha.last_hotel_reply_at).toLocaleDateString("pt-BR") : "—"}</TableCell>

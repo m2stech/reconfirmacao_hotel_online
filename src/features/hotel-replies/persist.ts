@@ -1,3 +1,4 @@
+import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
 import { simNaoParaBooleano } from "./mapping";
@@ -49,6 +50,8 @@ export async function persistirInterpretacao(
     reserva_confirmada: simNaoParaBooleano(analise.reserva_confirmada),
     regime_alimentar_confirmado: simNaoParaBooleano(analise.regime_alimentar_confirmado),
     numeros_confirmacao: analise.confirmacoes_multiplas.length > 0 ? analise.confirmacoes_multiplas : analise.numero_confirmacao_hotel ? [{ hospede: "NAO_INFORMADO", numero_confirmacao: analise.numero_confirmacao_hotel }] : [],
+    // M15: estado acumulado por acomodação (null = 1 acomodação/1 quarto ou legado).
+    confirmacoes_acomodacoes: resultado.estadoAcomodacoes ?? null,
     status_pagamento: analise.status_pagamento,
     divergencias: analise.divergencias.length > 0 ? analise.divergencias.join("; ") : null,
     pendencias: analise.pendencia,

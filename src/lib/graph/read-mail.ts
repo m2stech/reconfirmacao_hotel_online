@@ -5,26 +5,27 @@
 // conversa já registrada em `email_sends`.
 
 import { graphFetch, caixaAutorizada } from "./client";
+import {
+  criterioDeCorrespondencia,
+  mensagemEPosterior,
+  type EnvioParaBuscaDeResposta,
+  type MensagemEncontrada,
+  type MensagemGraph,
+} from "./correspondencia";
+
+export {
+  criterioDeCorrespondencia,
+  criterioPorAssunto,
+  mensagemEPosterior,
+  normalizarAssuntoRecebido,
+  type CriterioCorrespondencia,
+  type EnvioParaBuscaDeResposta,
+  type MensagemEncontrada,
+  type MensagemGraph,
+} from "./correspondencia";
 
 const CAMPOS_GRAPH =
   "id,conversationId,internetMessageId,subject,from,toRecipients,receivedDateTime,body,bodyPreview,internetMessageHeaders";
-
-export type MensagemGraph = {
-  id: string;
-  conversationId: string | null;
-  internetMessageId: string | null;
-  subject: string | null;
-  receivedDateTime: string | null;
-  bodyContent: string | null;
-  bodyPreview: string | null;
-  remetente: string;
-  /** Nome de exibição do remetente (`from.emailAddress.name`) — M14 RF03. */
-  remetenteNome: string | null;
-  cabecalhoAutoSubmitted: string | null;
-  cabecalhoPrecedence: string | null;
-  cabecalhoInReplyTo: string | null;
-  cabecalhoReferences: string | null;
-};
 
 type MensagemGraphBruta = {
   id: string;
@@ -63,74 +64,6 @@ function normalizarMensagem(bruta: MensagemGraphBruta): MensagemGraph {
     cabecalhoInReplyTo: cabecalhos["in-reply-to"] ?? null,
     cabecalhoReferences: cabecalhos["references"] ?? null,
   };
-}
-
-export type EnvioParaBuscaDeResposta = {
-  destinatario: string;
-  conversationId: string | null;
-  internetMessageId: string | null;
-  graphMessageId: string | null;
-  assunto: string;
-  localizador: string;
-  dataEnvio: string;
-  /** De qual tratativa é esta conversa — base da origem da resposta (M14 RF03). */
-  origem: "hotel" | "broker";
-  /** `broker_sends.id` quando `origem = 'broker'`. */
-  brokerSendId?: string | null;
-};
-
-/**
- * Como a mensagem foi correlacionada ao envio: `conversa` (conversationId
- * do Exchange) e `cabecalho` (In-Reply-To/References) são vínculos fortes;
- * `assunto` é o fallback (localizador ou assunto original contido no
- * assunto recebido) e não distingue hotel de broker quando os dois existem
- * — o assunto do envio ao broker é copiado do envio ao hotel.
- */
-export type CriterioCorrespondencia = "conversa" | "cabecalho" | "assunto";
-
-export type MensagemEncontrada = MensagemGraph & { criterioCorrespondencia: CriterioCorrespondencia };
-
-/**
- * Uma resposta só é do hotel se não vier da nossa própria caixa — /me/messages
- * também devolve nossas próprias mensagens da conversa (original e respostas
- * manuais do consultor). Não exigimos que o remetente seja exatamente o
- * destinatário do envio: casos reais (C5X24S/Hilton, 9D15X7/Sofitel,
- * 2026-11-04) mostram hotéis respondendo de um atendente específico
- * (ex. Ryan.Wilkinson@Hilton.com) em vez do endereço genérico para o qual
- * mandamos (ex. MCOBU_RES@hilton.com), com conversationId/in-reply-to
- * corretos — exigir igualdade estrita descartava essas respostas antes de
- * avaliar conversationId/in-reply-to.
- */
-export function criterioDeCorrespondencia(
-  mensagem: MensagemGraph,
-  envio: EnvioParaBuscaDeResposta
-): CriterioCorrespondencia | null {
-  const nossaCaixa = caixaAutorizada().toLowerCase();
-  if (!mensagem.remetente || mensagem.remetente === nossaCaixa) return null;
-
-  if (envio.conversationId && mensagem.conversationId === envio.conversationId) return "conversa";
-
-  const referencias = `${mensagem.cabecalhoInReplyTo ?? ""} ${mensagem.cabecalhoReferences ?? ""}`;
-  if (envio.internetMessageId && (referencias.includes(envio.internetMessageId) || mensagem.cabecalhoInReplyTo === envio.internetMessageId)) {
-    return "cabecalho";
-  }
-
-  // Alguns sistemas de ticket (ex. Hotelbeds/Salesforce, caso real YDKM7W e
-  // JM1XJW, 2026-11-26) prefixam o assunto com "#<número do ticket> " a cada
-  // resposta, sem preservar conversationId nem In-Reply-To/References — a
-  // única correlação possível nesses casos é o assunto original, que o
-  // prefixo não remove, só antecede.
-  const assuntoMensagem = (mensagem.subject ?? "").toLowerCase().replace(/^#\d+\s*/, "");
-  const assuntoEnvio = envio.assunto.toLowerCase();
-  const localizador = envio.localizador.toLowerCase();
-  return assuntoMensagem.includes(localizador) || assuntoMensagem.includes(assuntoEnvio) ? "assunto" : null;
-}
-
-function mensagemEPosterior(mensagem: MensagemGraph, envio: EnvioParaBuscaDeResposta): boolean {
-  const recebido = mensagem.receivedDateTime ? Date.parse(mensagem.receivedDateTime) : NaN;
-  const enviado = Date.parse(envio.dataEnvio);
-  if (Number.isNaN(recebido) || Number.isNaN(enviado)) return true;
-  return recebido >= enviado;
 }
 
 // Teto de segurança para a paginação abaixo: evita loop extenso/custo

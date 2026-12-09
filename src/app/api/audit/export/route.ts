@@ -27,11 +27,35 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ ok: false, erro: "Falha ao exportar reservas." }, { status: 500 });
   }
 
+  // M15: categorias, regimes e localizadores externos vêm do resumo gravado
+  // na reserva (valores distintos das acomodações unidos por " | ").
+  const ids = (data ?? []).map((linha) => linha.reservation_id).filter((id): id is string => id !== null);
+  const resumoPorId = new Map<string, { tipo_habitacao: string | null; regime_alimentar: string | null; localizador_externo: string | null }>();
+  for (let inicio = 0; inicio < ids.length; inicio += 200) {
+    const { data: resumos, error: erroResumos } = await supabase
+      .schema("reconfirmacao")
+      .from("reservations")
+      .select("id, tipo_habitacao, regime_alimentar, localizador_externo")
+      .in("id", ids.slice(inicio, inicio + 200));
+    if (erroResumos) {
+      return NextResponse.json({ ok: false, erro: "Falha ao exportar reservas." }, { status: 500 });
+    }
+    for (const resumo of resumos ?? []) resumoPorId.set(resumo.id, resumo);
+  }
+
   const linhas = (data ?? []).map((linha) => ({
     Localizador: linha.localizador,
+    Agência: linha.agencia ?? "",
     Hotel: linha.hotel_nome ?? "",
+    Fornecedor: linha.fornecedor ?? "",
     "Check-in": linha.data_checkin ?? "",
     "Check-out": linha.data_checkout ?? "",
+    Acomodações: linha.qtd_acomodacoes ?? "",
+    Quartos: linha.qtd_quartos ?? "não informado",
+    Categorias: resumoPorId.get(linha.reservation_id ?? "")?.tipo_habitacao ?? "",
+    Regimes: resumoPorId.get(linha.reservation_id ?? "")?.regime_alimentar ?? "",
+    "Localizadores externos": resumoPorId.get(linha.reservation_id ?? "")?.localizador_externo ?? "",
+    "Confirmação parcial": linha.confirmacao_parcial ? "Sim" : "",
     Status: STATUS_LABEL[linha.status as StatusAuditoria] ?? linha.status ?? "",
     "Regime alimentar confirmado": linha.regime_alimentar_confirmado === null ? "" : linha.regime_alimentar_confirmado ? "Sim" : "Não",
     Pagamento: linha.pagamento_manual ?? "",

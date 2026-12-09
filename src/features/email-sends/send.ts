@@ -1,7 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
-import { montarAssunto, montarCorpoHtml, envolverComAssinatura, idiomaPorPais } from "@/lib/graph/email-template";
+import {
+  montarAssunto,
+  montarCorpoHtml,
+  envolverComAssinatura,
+  idiomaPorPais,
+  type AcomodacaoEmail,
+} from "@/lib/graph/email-template";
 import { enviarEmail } from "@/lib/graph/send-mail";
 import { notificar } from "@/features/notifications/notify";
 import { verificarDestinatarioElegivel, MENSAGEM_CONTATO_OBSOLETO } from "@/features/hotels/contact-eligibility";
@@ -25,6 +31,8 @@ export type ReservaParaEnvio = {
   /** Hotel da reserva — usado para verificar a classificação do destinatário (M14 RF02). */
   hotelId: string | null;
   destinatario: string;
+  /** M15: acomodações da reserva (corpo por acomodação quando houver mais de uma ou Habs > 1). */
+  acomodacoes?: AcomodacaoEmail[];
 };
 
 export type ResultadoEnvioReserva =
@@ -151,6 +159,7 @@ export async function enviarReconfirmacaoInicial(
     regimeAlimentar: reserva.regimeAlimentar,
     fornecedor: reserva.fornecedor,
     pais: reserva.hotelPais,
+    acomodacoes: reserva.acomodacoes,
   };
 
   const assunto = montarAssunto(dadosTemplate);

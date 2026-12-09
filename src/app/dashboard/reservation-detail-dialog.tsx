@@ -27,9 +27,47 @@ import { baixarRespostaComoPdf } from "@/features/hotel-replies/export-pdf";
 
 type Hospede = { nome: string };
 
+type Acomodacao = {
+  ordem: number;
+  localizador_externo: string | null;
+  categoria: string | null;
+  regime_alimentar: string | null;
+  hospedes: { nome: string; titular?: boolean }[];
+  /** null = quantidade de quartos desconhecida (reserva anterior ao M15). */
+  quantidade_habitacoes: number | null;
+  legado: boolean;
+};
+
+type EstadoAcomodacao = {
+  acomodacao: number;
+  quantidade: number | null;
+  quartos_confirmados: number;
+  numeros_confirmacao: string[];
+  situacao: "CONFIRMADA" | "PARCIAL" | "PENDENTE" | "RECUSADA";
+};
+
+function formatarData(iso: string | null): string {
+  if (!iso) return "—";
+  const [ano, mes, dia] = iso.split("-");
+  return ano && mes && dia ? `${dia}/${mes}/${ano}` : iso;
+}
+
+function descreverEstado(estado: EstadoAcomodacao | undefined): string {
+  if (!estado) return "Sem confirmação registrada";
+  const numeros = estado.numeros_confirmacao.length > 0 ? ` · HCN ${estado.numeros_confirmacao.join(", ")}` : "";
+  if (estado.situacao === "RECUSADA") return "Não confirmada pelo hotel";
+  if (estado.situacao === "PENDENTE") return `Sem confirmação${numeros}`;
+  if (estado.quantidade !== null && estado.quantidade > 1) {
+    return `${estado.quartos_confirmados} de ${estado.quantidade} quartos confirmados${numeros}`;
+  }
+  return `Confirmada${numeros}`;
+}
+
 type Reserva = {
   id: string;
   localizador: string;
+  agencia: string | null;
+  reservation_rooms: Acomodacao[];
   localizador_externo: string | null;
   fornecedor: string | null;
   data_checkin: string | null;
@@ -82,6 +120,7 @@ export function ReservationDetailDialog({
   const [enviosBroker, setEnviosBroker] = useState<EnvioBroker[]>([]);
   const [broker, setBroker] = useState<Broker | null>(null);
   const [temEmailDisponivel, setTemEmailDisponivel] = useState(true);
+  const [estadoAcomodacoes, setEstadoAcomodacoes] = useState<EstadoAcomodacao[] | null>(null);
   const [salvando, setSalvando] = useState(false);
 
   const [enviandoParaBroker, setEnviandoParaBroker] = useState(false);
@@ -149,6 +188,7 @@ export function ReservationDetailDialog({
     setEnviosBroker(dados.enviosBroker ?? []);
     setBroker(dados.broker ?? null);
     setTemEmailDisponivel(Boolean(dados.temEmailDisponivel));
+    setEstadoAcomodacoes(Array.isArray(dados.estadoAcomodacoes) ? dados.estadoAcomodacoes : null);
     setStatusManual(dados.reserva.status_manual ?? "nenhum");
     setRegimeConfirmado(Boolean(dados.reserva.regime_alimentar_confirmado_manual));
     setPagamentoManual(dados.reserva.pagamento_manual ?? "");
@@ -319,7 +359,10 @@ export function ReservationDetailDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-2xl sm:max-w-2xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Detalhe da reserva {reserva?.localizador ?? ""}</DialogTitle>
+          <DialogTitle>
+            Detalhe da reserva {reserva?.localizador ?? ""}
+            {reserva ? ` · ${formatarData(reserva.data_checkin)} a ${formatarData(reserva.data_checkout)}` : ""}
+          </DialogTitle>
         </DialogHeader>
 
         {carregando || !reserva ? (
@@ -342,15 +385,53 @@ export function ReservationDetailDialog({
                 </p>
               </div>
               <div>
-                <span className="text-muted-foreground">Tipo de habitação / Regime</span>
-                <p className="font-medium">
-                  {reserva.tipo_habitacao ?? "—"} · {reserva.regime_alimentar ?? "—"}
-                </p>
+                <span className="text-muted-foreground">Agência</span>
+                <p className="font-medium">{reserva.agencia ?? "—"}</p>
               </div>
-              <div className="col-span-2">
-                <span className="text-muted-foreground">Hóspedes</span>
-                <p className="font-medium">{reserva.hospedes.map((h) => h.nome).join(", ") || "—"}</p>
-              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 text-sm">
+              <span className="text-muted-foreground">
+                Acomodações ({reserva.reservation_rooms.length || 1})
+                {reserva.reservation_rooms.length > 0 && reserva.reservation_rooms.every((a) => a.quantidade_habitacoes !== null)
+                  ? ` · ${reserva.reservation_rooms.reduce((total, a) => total + (a.quantidade_habitacoes ?? 0), 0)} quarto(s)`
+                  : " · quantidade de quartos não informada"}
+              </span>
+              {(reserva.reservation_rooms.length > 0
+                ? reserva.reservation_rooms
+                : [
+                    {
+                      ordem: 1,
+                      localizador_externo: reserva.localizador_externo,
+                      categoria: reserva.tipo_habitacao,
+                      regime_alimentar: reserva.regime_alimentar,
+                      hospedes: reserva.hospedes,
+                      quantidade_habitacoes: null,
+                      legado: true,
+                    },
+                  ]
+              ).map((acomodacao) => (
+                <div key={acomodacao.ordem} className="rounded-[9px] border border-border p-2">
+                  <p className="font-medium">
+                    Acomodação {acomodacao.ordem} · {acomodacao.categoria ?? "—"} · {acomodacao.regime_alimentar ?? "—"}
+                  </p>
+                  <p className="text-muted-foreground">
+                    Loc. externo {acomodacao.localizador_externo ?? "—"} · Quartos:{" "}
+                    {acomodacao.quantidade_habitacoes ?? "não informado"}
+                  </p>
+                  <p>
+                    {acomodacao.hospedes.map((h) => h.nome).join(", ") || "—"}
+                    {acomodacao.quantidade_habitacoes !== null && acomodacao.quantidade_habitacoes > 1 ? (
+                      <span className="text-muted-foreground"> (distribuição entre os quartos não informada)</span>
+                    ) : null}
+                  </p>
+                  {estadoAcomodacoes ? (
+                    <p className="text-xs text-muted-foreground">
+                      {descreverEstado(estadoAcomodacoes.find((e) => e.acomodacao === acomodacao.ordem))}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
             </div>
 
             <Separator />

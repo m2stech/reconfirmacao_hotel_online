@@ -10,6 +10,16 @@ export type ReservaParaPdf = {
   data_checkout: string | null;
   hospedes: { nome: string }[];
   hotels: { nome: string } | null;
+  agencia?: string | null;
+  /** M15: acomodações da reserva (detalhamento completo do PDF fica para o M16). */
+  reservation_rooms?: {
+    ordem: number;
+    categoria: string | null;
+    regime_alimentar: string | null;
+    localizador_externo: string | null;
+    quantidade_habitacoes: number | null;
+    hospedes: { nome: string }[];
+  }[];
 };
 
 export type RespostaParaPdf = {
@@ -52,10 +62,15 @@ export async function baixarRespostaComoPdf({
     novaLinhaSeNecessario(16);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10);
-    doc.text(`${rotulo}:`, margemEsquerda, y);
+    if (rotulo) doc.text(`${rotulo}:`, margemEsquerda, y);
     doc.setFont("helvetica", "normal");
     doc.text(valor, margemEsquerda + 110, y);
     y += 16;
+  }
+
+  function escreverCampoQuebrado(rotulo: string, valor: string) {
+    const partes: string[] = doc.splitTextToSize(valor, larguraUtil - 110);
+    partes.forEach((parte, i) => escreverCampo(i === 0 ? rotulo : "", parte));
   }
 
   escreverTitulo(`Resposta do hotel — reserva ${reserva.localizador}`);
@@ -64,7 +79,18 @@ export async function baixarRespostaComoPdf({
   escreverCampo("Hotel", reserva.hotels?.nome ?? "—");
   escreverCampo("Fornecedor", reserva.fornecedor ?? "—");
   escreverCampo("Check-in / Check-out", `${reserva.data_checkin ?? "—"} a ${reserva.data_checkout ?? "—"}`);
-  escreverCampo("Hóspedes", reserva.hospedes.map((h) => h.nome).join(", ") || "—");
+  if (reserva.agencia) escreverCampo("Agência", reserva.agencia);
+  const acomodacoes = [...(reserva.reservation_rooms ?? [])].sort((a, b) => a.ordem - b.ordem);
+  if (acomodacoes.length > 0) {
+    for (const a of acomodacoes) {
+      const quartos = a.quantidade_habitacoes === null ? "quartos não informado" : `${a.quantidade_habitacoes} quarto(s)`;
+      const descricao = [a.categoria ?? "—", a.regime_alimentar ?? "—", `loc. ext. ${a.localizador_externo ?? "—"}`, quartos].join(" · ");
+      escreverCampoQuebrado(`Acomodação ${a.ordem}`, descricao);
+      escreverCampoQuebrado("  Hóspedes", a.hospedes.map((h) => h.nome).join(", ") || "—");
+    }
+  } else {
+    escreverCampo("Hóspedes", reserva.hospedes.map((h) => h.nome).join(", ") || "—");
+  }
   escreverCampo("Resposta recebida em", new Date(resposta.recebido_em).toLocaleString("pt-BR"));
 
   y += 8;

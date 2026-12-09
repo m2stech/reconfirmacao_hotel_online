@@ -18,7 +18,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const { data: reserva, error: erroReserva } = await supabase
     .schema("reconfirmacao")
     .from("reservations")
-    .select("*, hotels(nome, pais, idioma)")
+    .select("*, hotels(nome, pais, idioma), reservation_rooms(*)")
     .eq("id", id)
     .single();
 
@@ -57,9 +57,20 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
   const broker = reserva.fornecedor ? await buscarBrokerPorNome(supabase, reserva.fornecedor) : null;
 
+  // M15: estado acumulado MAIS RECENTE das confirmações por acomodação — da
+  // última resposta da reserva que o tenha, em qualquer envio (mesma regra
+  // da view audit_status e da leitura de respostas).
+  const respostasComEstado = (envios ?? [])
+    .flatMap((envio) => (envio.hotel_replies ?? []) as { created_at: string; recebido_em: string; confirmacoes_acomodacoes: unknown }[])
+    .filter((resposta) => resposta.confirmacoes_acomodacoes !== null && resposta.confirmacoes_acomodacoes !== undefined)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.recebido_em.localeCompare(a.recebido_em));
+  const estadoAcomodacoes = respostasComEstado[0]?.confirmacoes_acomodacoes ?? null;
+  const acomodacoes = ((reserva.reservation_rooms ?? []) as { ordem: number }[]).sort((a, b) => a.ordem - b.ordem);
+
   return NextResponse.json({
     ok: true,
-    reserva,
+    reserva: { ...reserva, reservation_rooms: acomodacoes },
+    estadoAcomodacoes,
     envios: envios ?? [],
     enviosBroker: enviosBroker ?? [],
     broker,

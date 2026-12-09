@@ -46,17 +46,40 @@ const SUFIXO_COBRANCA: Record<Idioma, (numeroTentativa: number) => string> = {
   en: (n) => `reminder ${n}/${MAX_TENTATIVAS_COBRANCA}`,
 };
 
-const TEXTO_COBRANCA: Record<Idioma, (numeroTentativa: number, localizador: string) => string> = {
-  pt: (n, localizador) =>
-    `Olá, ainda não recebemos sua resposta de reconfirmação da reserva ${localizador}. Esta é a cobrança nº ${n} — pedimos a confirmação o quanto antes para seguirmos com o atendimento.`,
-  es: (n, localizador) =>
-    `Hola, todavía no hemos recibido su respuesta de reconfirmación de la reserva ${localizador}. Este es el reclamo nº ${n} — solicitamos la confirmación cuanto antes para continuar con la atención.`,
-  en: (n, localizador) =>
-    `Hello, we have not yet received your reconfirmation reply for reservation ${localizador}. This is reminder nº ${n} — please confirm as soon as possible so we can proceed.`,
+// M15: o texto cita o período da reserva — o localizador sozinho não
+// identifica a reserva (pode haver mais de uma com o mesmo localizador).
+const TEXTO_COBRANCA: Record<Idioma, (numeroTentativa: number, reserva: string) => string> = {
+  pt: (n, reserva) =>
+    `Olá, ainda não recebemos sua resposta de reconfirmação da reserva ${reserva}. Esta é a cobrança nº ${n} — pedimos a confirmação o quanto antes para seguirmos com o atendimento.`,
+  es: (n, reserva) =>
+    `Hola, todavía no hemos recibido su respuesta de reconfirmación de la reserva ${reserva}. Este es el reclamo nº ${n} — solicitamos la confirmación cuanto antes para continuar con la atención.`,
+  en: (n, reserva) =>
+    `Hello, we have not yet received your reconfirmation reply for reservation ${reserva}. This is reminder nº ${n} — please confirm as soon as possible so we can proceed.`,
 };
 
-function textoCobranca(numeroTentativa: number, localizador: string, idioma: Idioma): string {
-  return TEXTO_COBRANCA[idioma](numeroTentativa, localizador);
+const CONECTOR_PERIODO: Record<Idioma, [string, string]> = {
+  pt: ["de", "a"],
+  es: ["del", "al"],
+  en: ["from", "to"],
+};
+
+function dataBr(iso: string): string {
+  const [ano, mes, dia] = iso.split("-");
+  return ano && mes && dia ? `${dia}/${mes}/${ano}` : iso;
+}
+
+export function textoCobranca(
+  numeroTentativa: number,
+  localizador: string,
+  idioma: Idioma,
+  periodo?: { dataCheckin?: string | null; dataCheckout?: string | null },
+): string {
+  const [de, ate] = CONECTOR_PERIODO[idioma];
+  const identificacao =
+    periodo?.dataCheckin && periodo?.dataCheckout
+      ? `${localizador} (${de} ${dataBr(periodo.dataCheckin)} ${ate} ${dataBr(periodo.dataCheckout)})`
+      : localizador;
+  return TEXTO_COBRANCA[idioma](numeroTentativa, identificacao);
 }
 
 // Assunto da cobrança = assunto original da reconfirmação (o mesmo enviado
@@ -180,7 +203,7 @@ async function cobrarUmaReserva(supabase: TypedClient, reserva: ReservaElegivelP
 
   const idioma = idiomaPorPais(reserva.paisHotel);
   const novoAssunto = assuntoCobranca(reserva.assuntoOriginal, proximaTentativa, idioma);
-  const novoTexto = textoCobranca(proximaTentativa, reserva.localizador, idioma);
+  const novoTexto = textoCobranca(proximaTentativa, reserva.localizador, idioma, reserva);
 
   // M14 RF01 §3.6: última verificação, imediatamente antes da chamada ao
   // Graph, depois de todas as demais consultas/validações. Janela residual
