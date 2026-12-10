@@ -1,17 +1,13 @@
-// Leitura de mensagens recebidas via Graph — portado de respostas.py
-// (`buscar_mensagens`, `mensagem_corresponde`, `mensagem_e_posterior`,
-// `extrair_cabecalhos`, `endereco_remetente`). Usado pelo job de leitura
-// periódica (Milestone 10) para encontrar respostas novas de um hotel numa
-// conversa já registrada em `email_sends`.
+import "server-only";
+
+// Leitura de mensagens recebidas via Graph. Até o M15 a busca era POR
+// CONVERSA de cada reserva pendente (teto de 20 páginas, só o último envio
+// de cada canal); no M15.1 virou a listagem centralizada da caixa
+// (`listarMensagensDesde`), avaliada contra todos os envios pela leitura em
+// `features/hotel-replies/mailbox-reader.ts`.
 
 import { graphFetch, caixaAutorizada } from "./client";
-import {
-  criterioDeCorrespondencia,
-  mensagemEPosterior,
-  type EnvioParaBuscaDeResposta,
-  type MensagemEncontrada,
-  type MensagemGraph,
-} from "./correspondencia";
+import type { MensagemGraph } from "./correspondencia";
 
 export {
   criterioDeCorrespondencia,
@@ -63,88 +59,107 @@ function normalizarMensagem(bruta: MensagemGraphBruta): MensagemGraph {
     cabecalhoPrecedence: cabecalhos["precedence"] ?? null,
     cabecalhoInReplyTo: cabecalhos["in-reply-to"] ?? null,
     cabecalhoReferences: cabecalhos["references"] ?? null,
+    cabecalhoContentType: cabecalhos["content-type"] ?? null,
+    cabecalhoExchangeNdr: cabecalhos["x-ms-exchange-message-is-ndr"] ?? null,
+    cabecalhoAutoReply: cabecalhos["x-autoreply"] ?? cabecalhos["x-autorespond"] ?? cabecalhos["x-auto-response-suppress"] ?? null,
   };
 }
 
-// Teto de segurança para a paginação abaixo: evita loop extenso/custo
-// descontrolado se a caixa autorizada acumular um volume anormal de
-// mensagens na janela de tempo de uma única reserva (ex. bug em outro
-// lugar inundando a caixa). 1000 mensagens já é uma folga generosa frente
-// ao volume real observado (dezenas a poucas centenas por dia).
-const LIMITE_PAGINAS_BUSCA_MENSAGENS = 20;
+// ---------------------------------------------------------------------------
+// M15.1 — leitura centralizada da caixa
+// ---------------------------------------------------------------------------
+
+/** Formato aceito pelo $filter do Graph (sem milissegundos). */
+function isoGraph(data: Date): string {
+  return data.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+export type ListagemDaCaixa = {
+  /** Em ordem crescente de recebimento (desempate: internetMessageId/id). */
+  mensagens: MensagemGraph[];
+  /** false = o prazo acabou antes da última página; as mensagens devolvidas são um prefixo. */
+  completa: boolean;
+  paginas: number;
+};
 
 /**
- * Busca todas as páginas de `/messages` a partir da URL inicial, seguindo
- * `@odata.nextLink` até esgotar ou atingir o teto de segurança.
+ * Todas as mensagens recebidas na caixa autorizada em [desde, ate), em ordem
+ * CRESCENTE de recebimento, seguindo `@odata.nextLink` sem teto de páginas
+ * (o teto antigo, 20 × 50 em ordem decrescente, cortava as mais novas — C5 do
+ * diagnóstico). A paginação para no `prazo` (epoch ms) e devolve o prefixo já
+ * lido com `completa: false`: como a ordem é crescente, o que ficou de fora é
+ * sempre o final, e a próxima execução retoma pelo cursor.
  *
- * Corrige bug real descoberto em produção (2026-11-10, reservas 4PPZGW e
- * B6CZXS): a busca parava sempre no primeiro `$top=50` sem paginar. Com o
- * volume de reservas processadas por dia, a resposta real de um hotel podia
- * cair facilmente fora da primeira página — nesse caso `criterioDeCorrespondencia`
- * nunca chegava a avaliar a mensagem (ela nem saía do Graph), não importa se
- * conversationId/in-reply-to/assunto bateriam. Confirmado nos dois casos:
- * ambas as respostas reais existiam na caixa, com correlação válida, mas
- * ficaram em páginas seguintes que nunca eram buscadas.
+ * Ids imutáveis (`Prefer: IdType="ImmutableId"`): não mudam quando a
+ * mensagem é movida de pasta. Somente GET — nunca marca como lida.
  */
-async function buscarTodasAsPaginas(urlInicial: string): Promise<MensagemGraphBruta[]> {
-  const mensagens: MensagemGraphBruta[] = [];
-  let proximaUrl: string | null = urlInicial;
-  let paginas = 0;
+export async function listarMensagensDesde(params: { desde: Date; ate?: Date; prazo?: number }): Promise<ListagemDaCaixa> {
+  const caixa = caixaAutorizada();
+  const filtros = [`receivedDateTime ge ${isoGraph(params.desde)}`];
+  if (params.ate) filtros.push(`receivedDateTime lt ${isoGraph(params.ate)}`);
+  const query = new URLSearchParams({
+    $select: CAMPOS_GRAPH,
+    $top: "50",
+    $orderby: "receivedDateTime asc",
+    $filter: filtros.join(" and "),
+  });
 
-  while (proximaUrl && paginas < LIMITE_PAGINAS_BUSCA_MENSAGENS) {
-    const resposta: Response = await graphFetch(proximaUrl);
+  const mensagens: MensagemGraph[] = [];
+  let proximaUrl: string | null = `/users/${caixa}/messages?${query.toString()}`;
+  let paginas = 0;
+  while (proximaUrl) {
+    if (params.prazo !== undefined && Date.now() > params.prazo) {
+      return { mensagens: ordenarPorRecebimento(mensagens), completa: false, paginas };
+    }
+    const resposta: Response = await graphFetch(proximaUrl, { headers: { Prefer: 'IdType="ImmutableId"' } });
     if (!resposta.ok) {
       const corpo = await resposta.text();
-      throw new Error(`Falha ao buscar mensagens (HTTP ${resposta.status}): ${corpo}`);
+      throw new ErroGraph(resposta.status, `Falha ao listar mensagens (HTTP ${resposta.status}): ${corpo.slice(0, 300)}`);
     }
-
     const dados = (await resposta.json()) as { value?: MensagemGraphBruta[]; "@odata.nextLink"?: string };
-    mensagens.push(...(dados.value ?? []));
+    mensagens.push(...(dados.value ?? []).map(normalizarMensagem));
     proximaUrl = dados["@odata.nextLink"] ?? null;
     paginas += 1;
   }
-
-  return mensagens;
+  return { mensagens: ordenarPorRecebimento(mensagens), completa: true, paginas };
 }
 
 /**
- * Busca mensagens novas de um hotel numa conversa já registrada, filtrando
- * fora as nossas próprias mensagens, mensagens anteriores ao envio e
- * mensagens já conhecidas (`internetIdsJaConhecidos` — dedupe real contra
- * `hotel_replies`, sem repetir chamada de IA em mensagem já processada para
- * outro envio da mesma conversa longa).
+ * Busca UMA mensagem pelo id imutável (reprocessamento de falha reaberta pelo
+ * administrador). Somente GET. `null` quando a mensagem não existe mais (404).
  */
-export async function buscarMensagensDaConversa(
-  envio: EnvioParaBuscaDeResposta,
-  internetIdsJaConhecidos: Set<string>
-): Promise<MensagemEncontrada[]> {
+export async function buscarMensagemPorId(id: string): Promise<MensagemGraph | null> {
   const caixa = caixaAutorizada();
-  const params = new URLSearchParams({ $select: CAMPOS_GRAPH, $top: "50" });
-
-  // Filtro sempre por janela de tempo, nunca por conversationId: alguns
-  // hotéis respondem de um sistema (helpdesk/Salesforce etc.) que não
-  // preserva o conversationId do Exchange, só o header RFC In-Reply-To —
-  // caso real da reserva XYBZ9J (2026-11-04), resposta da Universal Orlando
-  // via sfdc.net chegou com conversationId novo mas In-Reply-To correto.
-  // Um $filter por conversationId na própria query ao Graph descartaria
-  // essa mensagem antes dela chegar a criterioDeCorrespondencia(), que é quem
-  // sabe avaliar o fallback por in-reply-to/references/assunto.
-  const dataEnvio = new Date(envio.dataEnvio);
-  if (!Number.isNaN(dataEnvio.getTime())) {
-    params.set("$filter", `receivedDateTime ge ${dataEnvio.toISOString().replace(/\.\d{3}Z$/, "Z")}`);
+  const query = new URLSearchParams({ $select: CAMPOS_GRAPH });
+  const resposta = await graphFetch(`/users/${caixa}/messages/${encodeURIComponent(id)}?${query.toString()}`, {
+    headers: { Prefer: 'IdType="ImmutableId"' },
+  });
+  if (resposta.status === 404) return null;
+  if (!resposta.ok) {
+    const corpo = await resposta.text();
+    throw new ErroGraph(resposta.status, `Falha ao buscar mensagem (HTTP ${resposta.status}): ${corpo.slice(0, 300)}`);
   }
+  return normalizarMensagem((await resposta.json()) as MensagemGraphBruta);
+}
 
-  const mensagensBrutas = await buscarTodasAsPaginas(`/users/${caixa}/messages?${params.toString()}`);
-  const mensagens = mensagensBrutas.map(normalizarMensagem);
+/** Chave de desempate estável entre mensagens com o mesmo horário. */
+export function chaveDaMensagem(m: Pick<MensagemGraph, "internetMessageId" | "id">): string {
+  return m.internetMessageId ?? m.id;
+}
 
-  return mensagens
-    .flatMap((mensagem): MensagemEncontrada[] => {
-      const criterio = criterioDeCorrespondencia(mensagem, envio);
-      return criterio ? [{ ...mensagem, criterioCorrespondencia: criterio }] : [];
-    })
-    .filter((mensagem) => mensagemEPosterior(mensagem, envio))
-    .filter((mensagem) => mensagem.id !== envio.graphMessageId)
-    .filter((mensagem) => mensagem.internetMessageId !== envio.internetMessageId)
-    .filter((mensagem) => !(mensagem.internetMessageId && internetIdsJaConhecidos.has(mensagem.internetMessageId)))
-    .sort((a, b) => (a.receivedDateTime ?? "").localeCompare(b.receivedDateTime ?? ""));
+export function ordenarPorRecebimento<T extends Pick<MensagemGraph, "receivedDateTime" | "internetMessageId" | "id">>(mensagens: readonly T[]): T[] {
+  return [...mensagens].sort(
+    (a, b) => (a.receivedDateTime ?? "").localeCompare(b.receivedDateTime ?? "") || chaveDaMensagem(a).localeCompare(chaveDaMensagem(b))
+  );
+}
+
+/** Erro HTTP do Graph com status (base da distinção transitório × permanente). */
+export class ErroGraph extends Error {
+  constructor(
+    readonly status: number,
+    mensagem: string
+  ) {
+    super(mensagem);
+    this.name = "ErroGraph";
+  }
 }

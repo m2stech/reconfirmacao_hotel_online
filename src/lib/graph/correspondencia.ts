@@ -20,6 +20,10 @@ export type MensagemGraph = {
   cabecalhoPrecedence: string | null;
   cabecalhoInReplyTo: string | null;
   cabecalhoReferences: string | null;
+  /** M15.1 — classificação de devolução/aviso (opcionais: chamadas antigas não os têm). */
+  cabecalhoContentType?: string | null;
+  cabecalhoExchangeNdr?: string | null;
+  cabecalhoAutoReply?: string | null;
 };
 
 export type EnvioParaBuscaDeResposta = {
@@ -43,7 +47,7 @@ export type EnvioParaBuscaDeResposta = {
  * assunto recebido) e não distingue hotel de broker quando os dois existem
  * — o assunto do envio ao broker é copiado do envio ao hotel.
  */
-export type CriterioCorrespondencia = "conversa" | "cabecalho" | "assunto";
+export type CriterioCorrespondencia = "conversa" | "cabecalho" | "assunto" | "localizador_externo";
 
 export type MensagemEncontrada = MensagemGraph & { criterioCorrespondencia: CriterioCorrespondencia };
 
@@ -104,16 +108,79 @@ export function criterioPorAssunto(
  * outro identificador (ex. "1234" em "A12345") geraria falsas ambiguidades.
  */
 function contemLocalizador(assuntoNormalizado: string, localizador: string): boolean {
-  const alvo = localizador.trim().toLowerCase();
-  if (!alvo) return false;
-  let posicao = assuntoNormalizado.indexOf(alvo);
+  return contemToken(assuntoNormalizado, localizador);
+}
+
+/**
+ * `alvo` aparece em `texto` como token completo: sem letra ou dígito colado
+ * antes ou depois (sem diferença de caixa). Hífen/barra/espaço delimitam.
+ */
+export function contemToken(texto: string, alvo: string): boolean {
+  const procurado = alvo.trim().toLowerCase();
+  const onde = texto.toLowerCase();
+  if (!procurado) return false;
+  let posicao = onde.indexOf(procurado);
   while (posicao >= 0) {
-    const antes = assuntoNormalizado[posicao - 1] ?? "";
-    const depois = assuntoNormalizado[posicao + alvo.length] ?? "";
+    const antes = onde[posicao - 1] ?? "";
+    const depois = onde[posicao + procurado.length] ?? "";
     if (!/[\p{L}\p{N}]/u.test(antes) && !/[\p{L}\p{N}]/u.test(depois)) return true;
-    posicao = assuntoNormalizado.indexOf(alvo, posicao + 1);
+    posicao = onde.indexOf(procurado, posicao + 1);
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// M15.1 — localizador externo e domínio do remetente
+// ---------------------------------------------------------------------------
+
+/**
+ * Códigos de um campo de localizador externo. O campo pode trazer mais de um
+ * código (12 acomodações reais: "a/b", "a~b"); separadores: / ~ , ; e
+ * espaço. O HÍFEN faz parte do código (formatos reais "999-9999999",
+ * "AAA999999-9999") e nunca separa. Trechos com menos de `tamanhoMinimo`
+ * caracteres são ignorados (código curto casaria com qualquer número).
+ */
+export function extrairLocalizadoresExternos(campo: string | null | undefined, tamanhoMinimo: number): string[] {
+  if (!campo) return [];
+  const codigos = new Set<string>();
+  for (const trecho of campo.split(/[\/~,;\s]+/)) {
+    const codigo = trecho.trim().replace(/^[-.]+|[-.]+$/g, "").toLowerCase();
+    if (codigo.length >= tamanhoMinimo) codigos.add(codigo);
+  }
+  return [...codigos];
+}
+
+/** Onde o código aparece: assunto (vínculo forte) ou só no texto novo do corpo (fraco). */
+export function localizarCodigoExterno(
+  codigo: string,
+  assuntoNormalizado: string,
+  textoNovo: string
+): "assunto" | "corpo" | null {
+  if (contemToken(assuntoNormalizado, codigo)) return "assunto";
+  if (contemToken(textoNovo, codigo)) return "corpo";
+  return null;
+}
+
+export function dominioDoEmail(email: string | null | undefined): string | null {
+  const valor = (email ?? "").trim().toLowerCase();
+  const arroba = valor.lastIndexOf("@");
+  if (arroba < 0) return null;
+  const dominio = valor.slice(arroba + 1).replace(/\.$/, "");
+  return dominio && dominio.includes(".") ? dominio : null;
+}
+
+/**
+ * Domínio do remetente igual a um autorizado ou subdomínio dele, com
+ * fronteira em "." — `x.expediagroup.com` vale; `expediagroup.com.evil.io`
+ * e `fakeexpediagroup.com` não.
+ */
+export function dominioCompativel(dominioRemetente: string | null, autorizados: readonly string[]): boolean {
+  if (!dominioRemetente) return false;
+  const d = dominioRemetente.toLowerCase();
+  return autorizados.some((a) => {
+    const alvo = a.trim().toLowerCase();
+    return alvo !== "" && (d === alvo || d.endsWith(`.${alvo}`));
+  });
 }
 
 export function mensagemEPosterior(mensagem: MensagemGraph, envio: EnvioParaBuscaDeResposta): boolean {

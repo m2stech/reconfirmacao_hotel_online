@@ -91,8 +91,33 @@ type Envio = {
   assunto: string;
   created_at: string;
   erro_detalhe?: string | null;
-  hotel_replies: { id: string; recebido_em: string; resumo: string | null; corpo_texto: string }[];
+  hotel_replies: {
+    id: string;
+    recebido_em: string;
+    resumo: string | null;
+    corpo_texto: string;
+    metodo_interpretacao?: string | null;
+    gerada_automaticamente?: boolean | null;
+  }[];
 };
+
+/**
+ * Rótulo da natureza da mensagem (M15.1 RF02): aviso e devolução não são
+ * respostas do hotel; confirmação gerada por sistema do fornecedor é sinalizada.
+ */
+function rotuloDaMensagem(resposta: Envio["hotel_replies"][number]): string | null {
+  if (resposta.metodo_interpretacao === "aviso_automatico") return "Aviso automático";
+  if (resposta.metodo_interpretacao === "falha_entrega") return "Falha de entrega";
+  if (resposta.gerada_automaticamente) return "Confirmação automática do fornecedor";
+  return null;
+}
+
+function rotuloDoEnvio(tipo: string): string | null {
+  if (tipo === "cobranca") return "Cobrança automática";
+  if (tipo === "reenvio") return "Reenvio";
+  if (tipo === "resposta_manual") return "Resposta manual";
+  return null;
+}
 
 type EnvioBroker = {
   id: string;
@@ -149,6 +174,11 @@ export function ReservationDetailDialog({
   const [respondendoId, setRespondendoId] = useState<string | null>(null);
   const [textoResposta, setTextoResposta] = useState("");
   const [enviandoResposta, setEnviandoResposta] = useState(false);
+  // M15.1 (D-a): marcada por padrão — preserva o comportamento anterior (toda
+  // resposta manual pedia nova manifestação). Desmarcar em agradecimentos
+  // evita que a mensagem vire âncora do status.
+  const [aguardarNovaResposta, setAguardarNovaResposta] = useState(true);
+  const [novaComunicacao, setNovaComunicacao] = useState(false);
 
   const [traducoes, setTraducoes] = useState<Record<string, string>>({});
   const [mostrandoTraducaoId, setMostrandoTraducaoId] = useState<Record<string, boolean>>({});
@@ -188,6 +218,7 @@ export function ReservationDetailDialog({
     setEnviosBroker(dados.enviosBroker ?? []);
     setBroker(dados.broker ?? null);
     setTemEmailDisponivel(Boolean(dados.temEmailDisponivel));
+    setNovaComunicacao(dados.novaComunicacaoAposStatusManual === true);
     setEstadoAcomodacoes(Array.isArray(dados.estadoAcomodacoes) ? dados.estadoAcomodacoes : null);
     setStatusManual(dados.reserva.status_manual ?? "nenhum");
     setRegimeConfirmado(Boolean(dados.reserva.regime_alimentar_confirmado_manual));
@@ -308,7 +339,7 @@ export function ReservationDetailDialog({
     const resposta = await fetch(`/api/email-sends/${envioId}/responder`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ textoUsuario: textoResposta }),
+      body: JSON.stringify({ textoUsuario: textoResposta, solicitaResposta: aguardarNovaResposta }),
     });
     const dados = await resposta.json();
     setEnviandoResposta(false);
@@ -369,6 +400,12 @@ export function ReservationDetailDialog({
           <p className="text-sm text-muted-foreground">Carregando...</p>
         ) : (
           <div className="flex flex-col gap-4">
+            {novaComunicacao ? (
+              <div role="status" className="rounded-lg border border-accent/50 bg-accent/10 p-3 text-sm">
+                Chegou nova comunicação do hotel ou do fornecedor depois do status manual. Revise as
+                respostas abaixo e atualize o status, se necessário.
+              </div>
+            ) : null}
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div>
                 <span className="text-muted-foreground">Hotel</span>
@@ -589,8 +626,15 @@ export function ReservationDetailDialog({
                     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
                     .map((envio) => (
                     <div key={envio.id} className="rounded-lg border border-border p-2 text-sm">
-                      <div className="flex items-center justify-between">
-                        <span className="font-medium">{envio.assunto}</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium">
+                          {rotuloDoEnvio(envio.tipo) ? (
+                            <Badge variant="outline" className="mr-1 align-middle">
+                              {rotuloDoEnvio(envio.tipo)}
+                            </Badge>
+                          ) : null}
+                          {envio.assunto}
+                        </span>
                         <Badge variant={envio.status === "erro" ? "destructive" : "secondary"}>{envio.status}</Badge>
                       </div>
                       <p className="text-xs text-muted-foreground">
@@ -608,7 +652,16 @@ export function ReservationDetailDialog({
                         return (
                         <div key={indice} className="mt-1 rounded bg-muted/50 p-2 text-xs">
                           <p className="font-medium">
-                            Resposta em {new Date(resposta.recebido_em).toLocaleString("pt-BR")}
+                            {rotuloDaMensagem(resposta) ? (
+                              <Badge variant="outline" className="mr-1 align-middle">
+                                {rotuloDaMensagem(resposta)}
+                              </Badge>
+                            ) : null}
+                            {resposta.metodo_interpretacao === "aviso_automatico" ||
+                            resposta.metodo_interpretacao === "falha_entrega"
+                              ? "Mensagem"
+                              : "Resposta"}{" "}
+                            em {new Date(resposta.recebido_em).toLocaleString("pt-BR")}
                           </p>
                           <p>{resposta.resumo ?? resposta.corpo_texto}</p>
                           {resposta.resumo ? (
@@ -683,6 +736,7 @@ export function ReservationDetailDialog({
                             onClick={() => {
                               setRespondendoId(respondendoId === envio.id ? null : envio.id);
                               setTextoResposta("");
+                              setAguardarNovaResposta(true);
                             }}
                           >
                             {respondendoId === envio.id ? "Cancelar" : "Responder"}
@@ -720,6 +774,13 @@ export function ReservationDetailDialog({
                             value={textoResposta}
                             onChange={(event) => setTextoResposta(event.target.value)}
                           />
+                          <label className="flex items-center gap-2 text-sm select-none">
+                            <Checkbox
+                              checked={aguardarNovaResposta}
+                              onCheckedChange={(checked) => setAguardarNovaResposta(Boolean(checked))}
+                            />
+                            Aguardar nova resposta do hotel
+                          </label>
                           <Button
                             size="sm"
                             disabled={enviandoResposta}

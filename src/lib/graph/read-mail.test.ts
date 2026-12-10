@@ -65,7 +65,25 @@ function mockGraphFetchPaginado(paginas: ReturnType<typeof mensagemBruta>[][]) {
   return mockFetch;
 }
 
-describe("buscarMensagensDaConversa", () => {
+/**
+ * M15.1: a busca por conversa foi substituída pela listagem centralizada.
+ * As regras de correspondência (as MESMAS usadas pela leitura via
+ * `candidatasNoIndice`) continuam cobertas aplicando-as sobre a listagem.
+ */
+async function buscarMensagensDaConversa(envio: EnvioParaBuscaDeResposta, conhecidos: Set<string>) {
+  const { listarMensagensDesde } = await import("./read-mail");
+  const { criterioDeCorrespondencia, mensagemEPosterior } = await import("./correspondencia");
+  const { mensagens } = await listarMensagensDesde({ desde: new Date(envio.dataEnvio) });
+  return mensagens.flatMap((m) => {
+    if (m.internetMessageId && conhecidos.has(m.internetMessageId)) return [];
+    if (m.id === envio.graphMessageId || m.internetMessageId === envio.internetMessageId) return [];
+    if (!mensagemEPosterior(m, envio)) return [];
+    const criterio = criterioDeCorrespondencia(m, envio);
+    return criterio ? [{ ...m, criterioCorrespondencia: criterio }] : [];
+  });
+}
+
+describe("listagem centralizada + regras de correspondência", () => {
   beforeEach(() => {
     process.env.MS_GRAPH_TENANT_ID = "tenant-fake";
     process.env.MS_GRAPH_CLIENT_ID = "client-fake";
@@ -81,7 +99,6 @@ describe("buscarMensagensDaConversa", () => {
 
   it("retorna a mensagem do hotel quando remetente bate com o destinatário do envio", async () => {
     vi.stubGlobal("fetch", mockGraphFetch([mensagemBruta()]));
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
     expect(resultado).toHaveLength(1);
@@ -93,7 +110,6 @@ describe("buscarMensagensDaConversa", () => {
       "fetch",
       mockGraphFetch([mensagemBruta({ from: { emailAddress: { address: "teste@exemplo.test" } } })])
     );
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
     expect(resultado).toHaveLength(0);
@@ -104,7 +120,6 @@ describe("buscarMensagensDaConversa", () => {
       "fetch",
       mockGraphFetch([mensagemBruta({ from: { emailAddress: { address: "atendente.especifico@hotel.test" } } })])
     );
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
     expect(resultado).toHaveLength(1);
@@ -112,7 +127,6 @@ describe("buscarMensagensDaConversa", () => {
 
   it("filtra fora mensagem anterior à data de envio", async () => {
     vi.stubGlobal("fetch", mockGraphFetch([mensagemBruta({ receivedDateTime: "2026-09-30T10:00:00Z" })]));
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
     expect(resultado).toHaveLength(0);
@@ -120,7 +134,6 @@ describe("buscarMensagensDaConversa", () => {
 
   it("filtra fora mensagem já conhecida (internetMessageId já registrado em hotel_replies)", async () => {
     vi.stubGlobal("fetch", mockGraphFetch([mensagemBruta()]));
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set(["<msg-1@hotel.test>"]));
     expect(resultado).toHaveLength(0);
@@ -131,7 +144,6 @@ describe("buscarMensagensDaConversa", () => {
       "fetch",
       mockGraphFetch([mensagemBruta({ conversationId: "conv-outra", subject: "RE: 9QGJZN confirmação" })])
     );
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase({ conversationId: null }), new Set());
     expect(resultado).toHaveLength(1);
@@ -147,7 +159,6 @@ describe("buscarMensagensDaConversa", () => {
         }),
       ])
     );
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
     expect(resultado).toHaveLength(1);
@@ -161,34 +172,70 @@ describe("buscarMensagensDaConversa", () => {
         [mensagemBruta({ id: "msg-pagina-2" })],
       ])
     );
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
     expect(resultado).toHaveLength(1);
     expect(resultado[0].id).toBe("msg-pagina-2");
   });
 
-  it("respeita o teto de segurança de páginas e não entra em loop infinito se @odata.nextLink nunca parar", async () => {
+  it("M15.1: sem teto de páginas — segue até o fim (60 páginas)", async () => {
+    const paginas = Array.from({ length: 60 }, (_, i) => [
+      mensagemBruta({ id: `m${i}`, internetMessageId: `<m${i}@x.test>`, receivedDateTime: `2026-10-02T10:${String(i).padStart(2, "0")}:00Z` }),
+    ]);
+    vi.stubGlobal("fetch", mockGraphFetchPaginado(paginas));
+    const { listarMensagensDesde } = await import("./read-mail");
+    const r = await listarMensagensDesde({ desde: new Date("2026-10-01T00:00:00Z") });
+    expect(r.completa).toBe(true);
+    expect(r.paginas).toBe(60);
+    expect(r.mensagens).toHaveLength(60);
+  });
+
+  it("M15.1: prazo esgotado devolve o prefixo lido com completa=false (nunca loop infinito)", async () => {
     const mockFetch = vi.fn().mockResolvedValueOnce(
       new Response(JSON.stringify({ access_token: "fake-token", expires_in: 3599 }), { status: 200 })
     );
-    // Sempre retorna nextLink, simulando uma caixa com volume anormal/infinito.
     mockFetch.mockImplementation(async () =>
-      new Response(
-        JSON.stringify({
-          value: [],
-          "@odata.nextLink": "https://graph.microsoft.com/v1.0/users/teste@exemplo.test/messages?$skip=next",
-        }),
-        { status: 200 }
-      )
+      new Response(JSON.stringify({ value: [mensagemBruta()], "@odata.nextLink": "https://graph.microsoft.com/v1.0/users/teste@exemplo.test/messages?$skip=next" }), {
+        status: 200,
+      })
     );
     vi.stubGlobal("fetch", mockFetch);
-    const { buscarMensagensDaConversa } = await import("./read-mail");
+    const { listarMensagensDesde } = await import("./read-mail");
+    const prazo = Date.now() + 50;
+    const r = await listarMensagensDesde({ desde: new Date("2026-10-01T00:00:00Z"), prazo });
+    expect(r.completa).toBe(false);
+    expect(r.mensagens.length).toBeGreaterThan(0);
+  });
 
-    const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
-    expect(resultado).toHaveLength(0);
-    // 1 chamada de token + no máximo 20 páginas (LIMITE_PAGINAS_BUSCA_MENSAGENS).
-    expect(mockFetch.mock.calls.length).toBeLessThanOrEqual(21);
+  it("M15.1: pede ordem crescente, janela e ids imutáveis (somente GET)", async () => {
+    const mockFetch = mockGraphFetch([mensagemBruta()]);
+    vi.stubGlobal("fetch", mockFetch);
+    const { listarMensagensDesde } = await import("./read-mail");
+    await listarMensagensDesde({ desde: new Date("2026-10-01T00:00:00.123Z"), ate: new Date("2026-10-05T00:00:00Z") });
+    const [url, init] = mockFetch.mock.calls[1] as [string, RequestInit & { headers: Record<string, string> }];
+    const decodificada = decodeURIComponent(url.replace(/\+/g, " "));
+    expect(decodificada).toContain("$orderby=receivedDateTime asc");
+    expect(decodificada).toContain("receivedDateTime ge 2026-10-01T00:00:00Z and receivedDateTime lt 2026-10-05T00:00:00Z");
+    expect(init.headers.Prefer).toBe('IdType="ImmutableId"');
+    expect(init.method ?? "GET").toBe("GET");
+  });
+
+  it("M15.1: captura cabeçalhos de devolução para a classificação", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockGraphFetch([
+        mensagemBruta({
+          internetMessageHeaders: [
+            { name: "Content-Type", value: "multipart/report; report-type=delivery-status" },
+            { name: "X-MS-Exchange-Message-Is-Ndr", value: "" },
+          ],
+        }),
+      ])
+    );
+    const { listarMensagensDesde } = await import("./read-mail");
+    const [m] = (await listarMensagensDesde({ desde: new Date("2026-10-01T00:00:00Z") })).mensagens;
+    expect(m.cabecalhoContentType).toContain("delivery-status");
+    expect(m.cabecalhoExchangeNdr).toBe("");
   });
 
   it("ordena mensagens por data de recebimento ascendente", async () => {
@@ -199,7 +246,6 @@ describe("buscarMensagensDaConversa", () => {
         mensagemBruta({ id: "msg-1", internetMessageId: "<msg-1@hotel.test>", receivedDateTime: "2026-10-02T10:00:00Z" }),
       ])
     );
-    const { buscarMensagensDaConversa } = await import("./read-mail");
 
     const resultado = await buscarMensagensDaConversa(envioBase(), new Set());
     expect(resultado.map((m) => m.id)).toEqual(["msg-1", "msg-2"]);
@@ -211,8 +257,7 @@ describe("buscarMensagensDaConversa", () => {
         "fetch",
         mockGraphFetch([mensagemBruta({ from: { emailAddress: { address: "Reservas@Hotel.test", name: "  Reservas Hotel Fictício " } } })])
       );
-      const { buscarMensagensDaConversa } = await import("./read-mail");
-
+  
       const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
       expect(mensagem.remetente).toBe("reservas@hotel.test");
       expect(mensagem.remetenteNome).toBe("Reservas Hotel Fictício");
@@ -222,8 +267,7 @@ describe("buscarMensagensDaConversa", () => {
 
     it("nome de exibição ausente vira null (nunca inventado)", async () => {
       vi.stubGlobal("fetch", mockGraphFetch([mensagemBruta()]));
-      const { buscarMensagensDaConversa } = await import("./read-mail");
-
+  
       const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
       expect(mensagem.remetenteNome).toBeNull();
     });
@@ -238,8 +282,7 @@ describe("buscarMensagensDaConversa", () => {
           }),
         ])
       );
-      const { buscarMensagensDaConversa } = await import("./read-mail");
-
+  
       const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
       expect(mensagem.criterioCorrespondencia).toBe("cabecalho");
     });
@@ -249,8 +292,7 @@ describe("buscarMensagensDaConversa", () => {
         "fetch",
         mockGraphFetch([mensagemBruta({ conversationId: "conv-ticket", subject: "#62812466 RE: Confirmação de reserva - Hotel Teste - Checkin: 10/12/2026" })])
       );
-      const { buscarMensagensDaConversa } = await import("./read-mail");
-
+  
       const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
       expect(mensagem.criterioCorrespondencia).toBe("assunto");
     });

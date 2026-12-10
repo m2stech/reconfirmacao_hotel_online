@@ -1,3 +1,5 @@
+import "server-only";
+
 // Client Microsoft Graph via client credentials flow (app registration,
 // permissões de aplicação Mail.Read/Mail.Send) — nunca login interativo.
 // Ver CLAUDE.md "Microsoft Graph" e PRD §5/§10 item 1.

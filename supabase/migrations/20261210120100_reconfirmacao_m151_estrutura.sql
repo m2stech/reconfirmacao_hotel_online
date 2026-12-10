@@ -111,11 +111,38 @@ create policy email_sends_insert on reconfirmacao.email_sends
   for insert to authenticated
   with check (reconfirmacao.is_active_authenticated_user() and tipo <> 'cobranca');
 
+-- `using` também exclui `tipo = 'cobranca'` (não só o `with check`): sem essa
+-- cláusula, authenticated alcança uma linha JÁ cobrança e consegue convertê-la
+-- para outro tipo (vira âncora indevidamente) ou alterar qualquer outra
+-- coluna dela (revisão supabase-rls-reviewer, item 1).
 drop policy email_sends_update on reconfirmacao.email_sends;
 create policy email_sends_update on reconfirmacao.email_sends
   for update to authenticated
-  using (reconfirmacao.is_active_authenticated_user())
+  using (reconfirmacao.is_active_authenticated_user() and tipo <> 'cobranca')
   with check (reconfirmacao.is_active_authenticated_user() and tipo <> 'cobranca');
+
+-- Mesmo com a policy acima, o grant de UPDATE em `email_sends` concedido a
+-- authenticated (20261022123000) cobre TODAS as colunas, incluindo
+-- `reservation_id`/`graph_conversation_id`/`internet_message_id` — a base da
+-- correlação da leitura centralizada. Authenticated nunca deve mudar a
+-- reserva de um envio já existente (revisão supabase-rls-reviewer, item 2).
+create or replace function reconfirmacao.impedir_realocacao_email_send()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if new.reservation_id <> old.reservation_id then
+    raise exception 'email_sends.reservation_id é imutável (seria realocação de envio para outra reserva).';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists email_sends_impedir_realocacao on reconfirmacao.email_sends;
+create trigger email_sends_impedir_realocacao
+  before update on reconfirmacao.email_sends
+  for each row execute function reconfirmacao.impedir_realocacao_email_send();
 
 -- ============================================================================
 -- notificacoes — vínculo com a resposta, idempotência e fila de e-mail

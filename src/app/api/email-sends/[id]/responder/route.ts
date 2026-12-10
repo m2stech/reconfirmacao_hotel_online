@@ -9,6 +9,12 @@ type ResponderBody = {
   textoUsuario: string;
   assunto?: string;
   destinatario?: string;
+  /**
+   * M15.1 — "Aguardar nova resposta" (padrão: sim). Marcada, esta resposta
+   * é um novo pedido de manifestação: o status volta a AGUARDANDO até a
+   * próxima resposta. Desmarcada (agradecimento/encerramento), o status não muda.
+   */
+  solicitaResposta?: boolean;
 };
 
 /**
@@ -50,6 +56,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ ok: false, erro: "Reserva relacionada não encontrada." }, { status: 404 });
   }
 
+  const solicitaResposta = typeof body.solicitaResposta === "boolean" ? body.solicitaResposta : true;
   const destinatario = body.destinatario?.trim() || envioOriginal.destinatario;
   const assunto = body.assunto?.trim() || envioOriginal.assunto;
 
@@ -78,6 +85,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       idioma: envioOriginal.idioma,
       erro_detalhe: resultado.erro,
       created_by: user.id,
+      solicita_resposta: solicitaResposta,
     });
 
     const supabaseServiceRole = createServiceRoleClient();
@@ -104,6 +112,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     graph_conversation_id: resultado.conversationId,
     internet_message_id: resultado.internetMessageId,
     created_by: user.id,
+    solicita_resposta: solicitaResposta,
   });
 
   const supabaseServiceRole = createServiceRoleClient();
@@ -112,7 +121,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     action: "email_send_succeeded",
     entity_type: "email_send",
     entity_id: registro.id,
-    metadata: { localizador: reserva.localizador, destinatario, tipo: "resposta_manual" },
+    metadata: { localizador: reserva.localizador, destinatario, tipo: "resposta_manual", solicita_resposta: solicitaResposta },
   });
 
   return NextResponse.json({ ok: true, emailSendId: registro.id });

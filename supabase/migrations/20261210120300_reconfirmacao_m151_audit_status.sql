@@ -2,7 +2,10 @@
 -- segurança das views.
 --
 -- 1) `reenvio` automático (cobrança do M11) → `cobranca`. Critério: sem autor
---    (criado pelo job) E sufixo de cobrança no assunto. Asserção: nenhum
+--    (criado pelo job) E marcador de cobrança no assunto — formato atual
+--    " - cobrança n/3" e o formato inicial "Cobrança n/3 — <localizador>"
+--    (3 linhas de 28–31/10, encontradas pela própria asserção na comparação
+--    com a cópia dos dados de produção). Asserção: nenhum
 --    `reenvio` pode ter só uma das duas características — se tiver, aborta
 --    (a recontagem esperada em produção, 64, é conferida no procedimento de
 --    implantação antes de aplicar). Ids e valor anterior: audit_log.
@@ -38,37 +41,51 @@
 -- 1) Cobranças legadas
 -- ============================================================================
 
+-- O ator do audit_log (NOT NULL) é resolvido ANTES do UPDATE: se houver
+-- linha a alterar e nenhum admin ativo, a migration aborta em vez de alterar
+-- o tipo sem conseguir registrar a auditoria (revisão supabase-rls-reviewer,
+-- item 5 — o `cross join lateral` anterior descartava o INSERT em silêncio).
 do $$
 declare
   v_inconsistentes integer;
+  v_afetados integer;
+  v_ator uuid;
 begin
   select count(*) into v_inconsistentes
     from reconfirmacao.email_sends
    where tipo = 'reenvio'
-     and (created_by is null) <> (assunto ~* ' - (cobran.a|reclamo|reminder) [1-3]/3');
+     and (created_by is null) <> (assunto ~* '(^|[^[:alpha:]])(cobran.a|reclamo|reminder) [1-3]/3');
   if v_inconsistentes > 0 then
     raise exception 'Backfill de cobrança abortado: % reenvio(s) com autoria e sufixo inconsistentes.', v_inconsistentes;
   end if;
-end;
-$$;
 
-with alterados as (
-  update reconfirmacao.email_sends
-     set tipo = 'cobranca'
+  select count(*) into v_afetados
+    from reconfirmacao.email_sends
    where tipo = 'reenvio'
      and created_by is null
-     and assunto ~* ' - (cobran.a|reclamo|reminder) [1-3]/3'
-  returning id
-)
-insert into reconfirmacao.audit_log (actor_id, action, entity_type, entity_id, metadata)
-select p.id, 'reclassificacao_tipo_envio', 'email_send', a.id,
-       jsonb_build_object('anterior', 'reenvio', 'novo', 'cobranca', 'migration', '20261210120300')
-  from alterados a
-  cross join lateral (
-    -- ator: primeiro admin (audit_log.actor_id é NOT NULL). Sem admin
-    -- (banco de teste vazio) não há envios a alterar.
-    select id from public.profiles where role = 'admin' order by created_at limit 1
-  ) p;
+     and assunto ~* '(^|[^[:alpha:]])(cobran.a|reclamo|reminder) [1-3]/3';
+
+  if v_afetados > 0 then
+    select id into v_ator from public.profiles where role = 'admin' and active order by created_at limit 1;
+    if v_ator is null then
+      raise exception 'Backfill de cobrança abortado: % linha(s) a alterar mas nenhum admin ATIVO para registrar em audit_log.', v_afetados;
+    end if;
+
+    with alterados as (
+      update reconfirmacao.email_sends
+         set tipo = 'cobranca'
+       where tipo = 'reenvio'
+         and created_by is null
+         and assunto ~* '(^|[^[:alpha:]])(cobran.a|reclamo|reminder) [1-3]/3'
+      returning id
+    )
+    insert into reconfirmacao.audit_log (actor_id, action, entity_type, entity_id, metadata)
+    select v_ator, 'reclassificacao_tipo_envio', 'email_send', a.id,
+           jsonb_build_object('anterior', 'reenvio', 'novo', 'cobranca', 'migration', '20261210120300')
+      from alterados a;
+  end if;
+end;
+$$;
 
 -- ============================================================================
 -- 2) audit_status

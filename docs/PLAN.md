@@ -459,7 +459,7 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 
 ## Milestone 15.1 — Correção estrutural da captura de respostas
 
-**Branch:** `feat/m15-1-captura-respostas` · **Origem:** PRD M15.1 v1.0 com complemento §21 (09/12/2026) · **Status: EM IMPLEMENTAÇÃO** (autorizado em 2026-12-09: implementação, migrations locais, testes, commits na branch e replay somente leitura; **não autorizado**: migrations/dados em produção, merge, deploy, recuperação efetiva, e-mails reais). O M16 fica suspenso até a conclusão e homologação do M15.1.
+**Branch:** `feat/m15-1-captura-respostas` · **Origem:** PRD M15.1 v1.0 com complemento §21 (09/12/2026) · **Status: IMPLEMENTADO E HOMOLOGADO EM MODO SOMENTE LEITURA, AGUARDANDO AUTORIZAÇÃO DE DEPLOY** (autorizado em 2026-12-09: implementação, migrations locais, testes, commits na branch e replay somente leitura; **não autorizado**: migrations/dados em produção, merge, deploy, recuperação efetiva, e-mails reais). O M16 fica suspenso até a conclusão e homologação do M15.1. Relatório final: ver CHANGELOG. As 3 revisões (`code-reviewer`, `supabase-rls-reviewer`, `ai-prompt-guard`) rodaram sobre a branch; os achados bloqueantes e importantes foram corrigidos (orçamento de IA compartilhado entre etapas e contado por tentativa; erro da OpenAI nunca repassa corpo bruto/trecho de chave; `email_sends` com tipo `cobranca` fica imutável para `authenticated`; `reservation_id` de `email_sends` imutável; ator da auditoria de backfill resolvido antes do UPDATE, com abort se faltar admin ativo).
 
 **Objetivo:** corrigir as cinco causas da perda de respostas (C1 conversa nova do broker citando só o localizador externo; C2 aviso automático virando REVISAR; C3 status manual tirando a reserva da leitura; C4 leitura só do último envio de cada canal; C5 teto de paginação descartando as mensagens mais novas) com leitura centralizada da caixa, separando monitoramento de status, e só depois recuperar o histórico. Regras de produto: PRD §4.6.
 
@@ -474,16 +474,16 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 **Pontos de atenção da autorização:** comprovar que usuário inativo não lê a `audit_status`; preservar hífens ao separar localizadores externos; validar a classificação das 13 respostas automáticas legadas antes de reclassificar; conflitos com pontos fixos do legado aparecem no relatório de recuperação; reconciliação com os mesmos controles da leitura incremental; documentar a limitação de atraso > 7 dias do Graph e o procedimento de reconciliação manual; preservar M14 e M15.
 
 **Entregáveis:**
-- [ ] Documentação de planejamento (PRD §4.6, este milestone, CHANGELOG).
-- [ ] Banco de teste local (PGlite) reproduzindo o schema `reconfirmacao` a partir das migrations.
-- [ ] Migrations: enums; metadados de correspondência e cronologia em `hotel_replies`; integridade referencial; `email_sends.solicita_resposta`; outbox em `notificacoes`; `respostas_ambiguas.motivo`; domínios e sugestões de broker; `leitura_caixa`, `leitura_falhas`, `leitura_execucoes`; RPCs; backfill de `cobranca` e dos avisos legados validados; policy de `cobranca`; view `audit_status` com `security_invoker`.
-- [ ] Lógica pura: classificação de mensagens, localizador externo, janela de monitoramento, envio vigente, âncora de status, reencadeamento cronológico.
-- [ ] Leitura centralizada (cursor, lease com token, reconciliação, corte de implantação, métricas), fila de falhas, outbox de notificações.
-- [ ] Interface: rótulos de mensagem automática/falha de entrega, indicador de nova comunicação, notificação `nova_comunicacao`, "Aguardar nova resposta", domínios e sugestões no cadastro de brokers, fila de falhas (admin).
-- [ ] Scripts: replay somente leitura e recuperação (dry-run/execução por lista aprovada).
-- [ ] Testes, typecheck, lint, build; revisões `code-reviewer`, `supabase-rls-reviewer`, `ai-prompt-guard`.
-- [ ] Replay somente leitura sobre o histórico real do Graph desde 21/10.
-- [ ] Relatório consolidado e procedimento de implantação/rollback (aguardando autorização).
+- [x] Documentação de planejamento (PRD §4.6, este milestone, CHANGELOG).
+- [x] Banco de teste local (PGlite) reproduzindo o schema `reconfirmacao` a partir das migrations.
+- [x] Migrations: enums; metadados de correspondência e cronologia em `hotel_replies`; integridade referencial; `email_sends.solicita_resposta`; outbox em `notificacoes`; `respostas_ambiguas.motivo`; domínios e sugestões de broker; `leitura_caixa`, `leitura_falhas`, `leitura_execucoes`; RPCs; backfill de `cobranca` e dos avisos legados validados; policy de `cobranca`; view `audit_status` com `security_invoker`.
+- [x] Lógica pura: classificação de mensagens, localizador externo, janela de monitoramento, envio vigente, âncora de status, reencadeamento cronológico.
+- [x] Leitura centralizada (cursor, lease com token, reconciliação, corte de implantação, métricas), fila de falhas, outbox de notificações.
+- [x] Interface: rótulos de mensagem automática/falha de entrega, indicador de nova comunicação, notificação `nova_comunicacao`, "Aguardar nova resposta", domínios e sugestões no cadastro de brokers, fila de falhas (admin).
+- [x] Scripts: replay somente leitura e recuperação (dry-run/execução por lista aprovada).
+- [x] Testes, typecheck, lint, build; revisões `code-reviewer`, `supabase-rls-reviewer`, `ai-prompt-guard` (achados bloqueantes/importantes corrigidos — ver CHANGELOG).
+- [x] Replay somente leitura sobre o histórico real do Graph desde 21/10.
+- [x] Relatório consolidado e procedimento de implantação/rollback — **aguardando autorização de deploy** (merge, migrations em produção e recuperação histórica efetiva continuam fora do escopo autorizado).
 
 ## Milestone 16 — Exportação completa do histórico em PDF (planejado)
 

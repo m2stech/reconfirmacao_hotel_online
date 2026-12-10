@@ -5,20 +5,20 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 
+/** Contadores devolvidos pela leitura centralizada (M15.1). */
 type ResumoVerificacao = {
-  reservasVerificadas: number;
-  mensagensEncontradas: number;
-  respostasProcessadas: number;
-  chamadasIA: number;
-  circuitBreakerAcionado: boolean;
-  erros: { reservationId: string; erro: string }[];
+  encontradas: number;
+  registradas: number;
+  avisosAutomaticos: number;
+  ambiguas: number;
+  dominioNaoReconhecido: number;
+  adiadas: number;
+  falhas: number;
 };
 
 /**
- * Dispara manualmente o mesmo processamento do job de leitura de respostas
- * (Cron Job 1x/dia, limite do plano Vercel Hobby — ver PLAN.md Milestone
- * 10) — para o consultor não precisar esperar até o próximo horário
- * agendado para ver uma resposta de hotel já recebida.
+ * Dispara manualmente a mesma leitura centralizada do job (M15.1) — para o
+ * consultor não precisar esperar o próximo disparo agendado.
  */
 export function VerificarRespostasButton() {
   const router = useRouter();
@@ -36,20 +36,19 @@ export function VerificarRespostasButton() {
       }
 
       const resumo = dados.resumo!;
-      if (resumo.respostasProcessadas === 0) {
-        toast.info(
-          resumo.reservasVerificadas === 0
-            ? "Nenhuma reserva aguardando resposta no momento."
-            : "Nenhuma resposta nova encontrada."
-        );
+      const relevantes = resumo.registradas - resumo.avisosAutomaticos;
+      const paraRevisar = resumo.ambiguas + resumo.dominioNaoReconhecido;
+      if (resumo.registradas === 0 && paraRevisar === 0) {
+        toast.info("Nenhuma resposta nova encontrada.");
       } else {
-        toast.success(
-          `${resumo.respostasProcessadas} resposta(s) processada(s) de ${resumo.reservasVerificadas} reserva(s) verificada(s).`
-        );
+        const partes = [`${relevantes} resposta(s) registrada(s)`];
+        if (resumo.avisosAutomaticos > 0) partes.push(`${resumo.avisosAutomaticos} aviso(s) automático(s)`);
+        if (paraRevisar > 0) partes.push(`${paraRevisar} mensagem(ns) para revisão manual`);
+        toast.success(`${partes.join(", ")}.`);
       }
 
-      if (resumo.erros.length > 0) {
-        toast.error(`${resumo.erros.length} reserva(s) com erro ao verificar — tente novamente em instantes.`);
+      if (resumo.adiadas > 0 || resumo.falhas > 0) {
+        toast.info("Algumas mensagens ficaram para a próxima verificação automática.");
       }
 
       router.refresh();

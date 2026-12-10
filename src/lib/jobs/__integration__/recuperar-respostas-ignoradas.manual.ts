@@ -1,0 +1,182 @@
+// M15.1 — recuperação histórica das respostas não capturadas (PRD M15.1 RF12,
+// plano §10). SÓ é executada depois do deploy homologado e com autorização
+// explícita.
+//
+// Modos:
+//
+//   --simular --desde <ISO> --ate <ISO corte> --saida <prefixo>
+//     Somente leitura (Graph só GET; banco por client que recusa tudo que não
+//     é GET), sem IA. Gera <prefixo>.json e <prefixo>.csv por mensagem:
+//     reserva, critério, origem, classe, envio vigente, "altera acúmulo",
+//     "precisa de IA". As candidatas (decisão `registrada`) formam a lista
+//     para aprovação. Ambíguas, sem correspondência e domínio não reconhecido
+//     aparecem no relatório e NUNCA entram na execução.
+//
+//   --executar --lista <arquivo aprovado> --desde <ISO> --ate <ISO> --lote <nome>
+//     Grava SÓ os internetMessageIds da lista, pela RPC registrar_resposta
+//     (lease da leitura, origem 'recuperacao'), silenciosa (sem notificação,
+//     sem e-mail), auditoria `correcao_captura_resposta_nao_registrada` por
+//     mensagem, regex primeiro e IA limitada a 30 chamadas no total (contador
+//     persistido em <lista>.progresso.json). Não move o cursor. Idempotente:
+//     mensagem já registrada é pulada e relatada. Status manual preservado.
+//
+// Uso: npx tsx --conditions=react-server src/lib/jobs/__integration__/recuperar-respostas-ignoradas.manual.ts <modo> ...
+
+import { loadEnvFile } from "node:process";
+import fs from "node:fs";
+import path from "node:path";
+
+try {
+  loadEnvFile(path.join(process.cwd(), ".env"));
+} catch {
+  // noop
+}
+
+import { listarMensagensDesde } from "@/lib/graph/read-mail";
+import { caixaAutorizada } from "@/lib/graph/client";
+import { createServiceRoleClient } from "@/lib/supabase/service-role";
+import { interpretarResposta } from "@/features/hotel-replies/interpret";
+import { criarDestinoRpc, criarDestinoSimulacao, criarRepositorioLeitura, dominiosInternosConfigurados } from "@/features/hotel-replies/mailbox-data";
+import { criarOrcamentoIA, processarMensagens, type DecisaoMensagem, type Interpretador } from "@/features/hotel-replies/mailbox-reader";
+import { criarClientSomenteLeitura } from "./somente-leitura";
+
+const LIMITE_TOTAL_IA = 30;
+const ACAO_AUDITORIA = "correcao_captura_resposta_nao_registrada";
+
+function argumento(nome: string): string | undefined {
+  const i = process.argv.indexOf(`--${nome}`);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+function obrigatorio(nome: string): string {
+  const v = argumento(nome);
+  if (!v) {
+    console.error(`Parâmetro --${nome} obrigatório.`);
+    process.exit(2);
+  }
+  return v;
+}
+
+const SEM_IA: Interpretador = (m, r, e, o) => interpretarResposta(m, r, e, { ...o, permitirIA: false });
+const COM_IA: Interpretador = (m, r, e, o) => interpretarResposta(m, r, e, o);
+
+function csv(decisoes: DecisaoMensagem[]): string {
+  const colunas = ["tipo", "internetMessageId", "recebidoEm", "localizador", "reservationId", "criterio", "forte", "origem", "classe", "envioVigenteId", "alteraAcumulo", "precisariaIA", "dominioRemetente", "motivo"] as const;
+  const escapar = (v: unknown) => {
+    const t = v === undefined || v === null ? "" : String(v);
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  return [colunas.join(","), ...decisoes.map((d) => colunas.map((c) => escapar(d[c])).join(","))].join("\n");
+}
+
+async function simular() {
+  const desde = new Date(obrigatorio("desde"));
+  const ate = new Date(obrigatorio("ate"));
+  const saida = obrigatorio("saida");
+  const { supabase, contagem } = await criarClientSomenteLeitura({ preM151: process.argv.includes("--pre-m151") });
+  const repositorio = criarRepositorioLeitura(supabase);
+  const listagem = await listarMensagensDesde({ desde, ate });
+  const [indice, conhecidas] = await Promise.all([repositorio.carregarIndice(), repositorio.carregarIdsConhecidos()]);
+  const r = await processarMensagens(listagem.mensagens, conhecidas, indice, { repositorio, destino: criarDestinoSimulacao(), interpretar: SEM_IA }, {
+    caixa: caixaAutorizada(),
+    corte: null,
+    limiteChamadasIA: 0,
+    prazo: Number.MAX_SAFE_INTEGER,
+    simulacao: true,
+    silenciosa: true,
+    dominiosInternos: dominiosInternosConfigurados(),
+  });
+  const relevantes = r.decisoes.filter((d) => d.tipo !== "nossa" && d.tipo !== "conhecida");
+  const candidatas = relevantes.filter((d) => d.tipo === "registrada");
+  fs.writeFileSync(
+    `${saida}.json`,
+    JSON.stringify(
+      {
+        geradoEm: new Date().toISOString(),
+        janela: { desde: desde.toISOString(), ate: ate.toISOString() },
+        graph: { mensagens: listagem.mensagens.length, completa: listagem.completa },
+        banco: { requisicoesGet: contagem.requisicoes, escritasBloqueadas: contagem.bloqueadas },
+        metricas: r.metricas,
+        candidatas: candidatas.map((d) => d.internetMessageId),
+        decisoes: relevantes,
+      },
+      null,
+      2
+    )
+  );
+  fs.writeFileSync(`${saida}.csv`, csv(relevantes));
+  console.log(JSON.stringify({ mensagens: listagem.mensagens.length, candidatas: candidatas.length, precisariamIA: candidatas.filter((d) => d.precisariaIA).length, saida }, null, 2));
+}
+
+async function executar() {
+  const arquivoLista = obrigatorio("lista");
+  const desde = new Date(obrigatorio("desde"));
+  const ate = new Date(obrigatorio("ate"));
+  const lote = obrigatorio("lote");
+  const lista = new Set<string>(JSON.parse(fs.readFileSync(arquivoLista, "utf8")) as string[]);
+  if (lista.size === 0) throw new Error("Lista aprovada vazia.");
+  // Contador por LOTE (nunca pelo nome do arquivo da lista, que pode ser
+  // copiado/renomeado): persistido a cada TENTATIVA de chamada de IA — não só
+  // no fim da execução — para sobreviver a uma queda no meio do processo.
+  const arquivoProgresso = path.join(path.dirname(arquivoLista), `.recuperacao-${lote}.progresso.json`);
+  const progresso: { chamadasIA: number; execucoes: { em: string; metricas: unknown }[] } = fs.existsSync(arquivoProgresso)
+    ? JSON.parse(fs.readFileSync(arquivoProgresso, "utf8"))
+    : { chamadasIA: 0, execucoes: [] };
+  const restanteIA = Math.max(0, LIMITE_TOTAL_IA - progresso.chamadasIA);
+  const salvarProgresso = () => fs.writeFileSync(arquivoProgresso, JSON.stringify(progresso, null, 2));
+  const orcamentoIA = criarOrcamentoIA(restanteIA, () => {
+    progresso.chamadasIA += 1;
+    salvarProgresso();
+  });
+
+  const ator = (process.env.CRON_SYSTEM_USER_ID ?? "").trim();
+  if (!ator) throw new Error("CRON_SYSTEM_USER_ID não configurado.");
+  const supabase = createServiceRoleClient();
+  const rpc = supabase.schema("reconfirmacao");
+  const { data: lease, error: erroLease } = await rpc.rpc("tomar_lease_leitura", { p_origem: "recuperacao", p_duracao_segundos: 300 });
+  if (erroLease) throw erroLease;
+  const concedido = lease as { situacao: string; token?: string };
+  if (concedido.situacao !== "concedido" || !concedido.token) throw new Error(`Lease não concedido (${concedido.situacao}). Rode fora da janela dos jobs.`);
+
+  try {
+    const repositorio = criarRepositorioLeitura(supabase);
+    const destino = criarDestinoRpc(supabase, concedido.token, ator, 300);
+    const listagem = await listarMensagensDesde({ desde, ate });
+    const [indice, conhecidas] = await Promise.all([repositorio.carregarIndice(), repositorio.carregarIdsConhecidos()]);
+    const r = await processarMensagens(listagem.mensagens, conhecidas, indice, { repositorio, destino, interpretar: COM_IA }, {
+      caixa: caixaAutorizada(),
+      corte: null,
+      orcamentoIA,
+      prazo: Number.MAX_SAFE_INTEGER,
+      listaAprovada: lista,
+      silenciosa: true,
+      auditoria: { action: ACAO_AUDITORIA, lote },
+      dominiosInternos: dominiosInternosConfigurados(),
+    });
+    // chamadasIA já foi persistida tentativa a tentativa por orcamentoIA.aoConsumir;
+    // aqui só registramos o resumo da execução.
+    progresso.execucoes.push({ em: new Date().toISOString(), metricas: r.metricas });
+    salvarProgresso();
+    const daLista = r.decisoes.filter((d) => lista.has(d.internetMessageId));
+    const naoEncontradas = [...lista].filter((id) => !daLista.some((d) => d.internetMessageId === id));
+    console.log(
+      JSON.stringify(
+        { porTipo: Object.fromEntries(Object.entries(Object.groupBy(daLista, (d) => d.tipo)).map(([t, v]) => [t, v?.length ?? 0])), naoEncontradas, chamadasIATotal: progresso.chamadasIA },
+        null,
+        2
+      )
+    );
+  } finally {
+    await rpc.rpc("liberar_lease_leitura", { p_token: concedido.token });
+  }
+}
+
+const modo = process.argv.includes("--executar") ? executar : process.argv.includes("--simular") ? simular : null;
+if (!modo) {
+  console.error("Informe --simular ou --executar.");
+  process.exit(2);
+}
+modo().catch((erro) => {
+  console.error(erro instanceof Error ? erro.message : erro);
+  process.exit(1);
+});

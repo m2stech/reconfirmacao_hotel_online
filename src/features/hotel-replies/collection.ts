@@ -225,7 +225,8 @@ async function cobrarUmaReserva(supabase: TypedClient, reserva: ReservaElegivelP
   if (!resultado.sucesso) {
     await registrarEnvio(supabase, {
       reservation_id: reserva.reservationId,
-      tipo: "reenvio",
+      // M15.1: tipo próprio — cobrança nunca é âncora de status (só o job grava).
+      tipo: "cobranca",
       status: "erro",
       destinatario: reserva.destinatario,
       assunto: novoAssunto,
@@ -246,7 +247,8 @@ async function cobrarUmaReserva(supabase: TypedClient, reserva: ReservaElegivelP
 
   await registrarEnvio(supabase, {
     reservation_id: reserva.reservationId,
-    tipo: "reenvio",
+    // M15.1: tipo próprio — cobrança nunca é âncora de status (só o job grava).
+    tipo: "cobranca",
     status: "enviado",
     destinatario: reserva.destinatario,
     assunto: novoAssunto,

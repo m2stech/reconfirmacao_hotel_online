@@ -496,6 +496,51 @@ export type Database = {
         }
         Relationships: []
       }
+      broker_dominios_sugeridos: {
+        Row: {
+          broker_id: string
+          created_at: string
+          criterio: Database["reconfirmacao"]["Enums"]["criterio_correspondencia"]
+          decidido_em: string | null
+          decidido_por: string | null
+          dominio: string
+          id: string
+          internet_message_id: string
+          ocorrencias: number
+          reservation_id: string | null
+          situacao: string
+          updated_at: string
+        }
+        Insert: {
+          broker_id: string
+          created_at?: string
+          criterio: Database["reconfirmacao"]["Enums"]["criterio_correspondencia"]
+          decidido_em?: string | null
+          decidido_por?: string | null
+          dominio: string
+          id?: string
+          internet_message_id: string
+          ocorrencias?: number
+          reservation_id?: string | null
+          situacao?: string
+          updated_at?: string
+        }
+        Update: {
+          broker_id?: string
+          created_at?: string
+          criterio?: Database["reconfirmacao"]["Enums"]["criterio_correspondencia"]
+          decidido_em?: string | null
+          decidido_por?: string | null
+          dominio?: string
+          id?: string
+          internet_message_id?: string
+          ocorrencias?: number
+          reservation_id?: string | null
+          situacao?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       broker_sends: {
         Row: {
           assunto: string
@@ -569,6 +614,7 @@ export type Database = {
       brokers: {
         Row: {
           created_at: string
+          dominios_resposta: string[]
           email: string | null
           id: string
           nome: string
@@ -579,6 +625,7 @@ export type Database = {
         }
         Insert: {
           created_at?: string
+          dominios_resposta?: string[]
           email?: string | null
           id?: string
           nome: string
@@ -589,6 +636,7 @@ export type Database = {
         }
         Update: {
           created_at?: string
+          dominios_resposta?: string[]
           email?: string | null
           id?: string
           nome?: string
@@ -613,6 +661,7 @@ export type Database = {
           idioma: string | null
           internet_message_id: string | null
           reservation_id: string
+          solicita_resposta: boolean | null
           status: Database["reconfirmacao"]["Enums"]["email_send_status"]
           tipo: Database["reconfirmacao"]["Enums"]["email_send_kind"]
         }
@@ -629,6 +678,7 @@ export type Database = {
           idioma?: string | null
           internet_message_id?: string | null
           reservation_id: string
+          solicita_resposta?: boolean | null
           status: Database["reconfirmacao"]["Enums"]["email_send_status"]
           tipo: Database["reconfirmacao"]["Enums"]["email_send_kind"]
         }
@@ -645,6 +695,7 @@ export type Database = {
           idioma?: string | null
           internet_message_id?: string | null
           reservation_id?: string
+          solicita_resposta?: boolean | null
           status?: Database["reconfirmacao"]["Enums"]["email_send_status"]
           tipo?: Database["reconfirmacao"]["Enums"]["email_send_kind"]
         }
@@ -705,14 +756,18 @@ export type Database = {
       }
       hotel_replies: {
         Row: {
+          acomodacoes_da_mensagem: Json | null
           assunto: string | null
           broker_send_id: string | null
           confianca: number | null
           confirmacoes_acomodacoes: Json | null
           corpo_texto: string
           created_at: string
+          criterio_correspondencia: Database["reconfirmacao"]["Enums"]["criterio_correspondencia"] | null
           divergencias: string | null
+          email_send_correlacionado_id: string | null
           email_send_id: string
+          gerada_automaticamente: boolean
           id: string
           internet_message_id: string
           metodo_interpretacao: Database["reconfirmacao"]["Enums"]["hotel_reply_interpretation_method"]
@@ -722,6 +777,7 @@ export type Database = {
           openai_tokens_output: number | null
           origem: Database["reconfirmacao"]["Enums"]["reply_origin"] | null
           pendencias: string | null
+          processado_em: string | null
           recebido_em: string
           regime_alimentar_confirmado: boolean | null
           remetente_email: string | null
@@ -731,14 +787,18 @@ export type Database = {
           status_pagamento: string | null
         }
         Insert: {
+          acomodacoes_da_mensagem?: Json | null
           assunto?: string | null
           broker_send_id?: string | null
           confianca?: number | null
           confirmacoes_acomodacoes?: Json | null
           corpo_texto: string
           created_at?: string
+          criterio_correspondencia?: Database["reconfirmacao"]["Enums"]["criterio_correspondencia"] | null
           divergencias?: string | null
+          email_send_correlacionado_id?: string | null
           email_send_id: string
+          gerada_automaticamente?: boolean
           id?: string
           internet_message_id: string
           metodo_interpretacao: Database["reconfirmacao"]["Enums"]["hotel_reply_interpretation_method"]
@@ -748,6 +808,7 @@ export type Database = {
           openai_tokens_output?: number | null
           origem?: Database["reconfirmacao"]["Enums"]["reply_origin"] | null
           pendencias?: string | null
+          processado_em?: string | null
           recebido_em: string
           regime_alimentar_confirmado?: boolean | null
           remetente_email?: string | null
@@ -757,14 +818,18 @@ export type Database = {
           status_pagamento?: string | null
         }
         Update: {
+          acomodacoes_da_mensagem?: Json | null
           assunto?: string | null
           broker_send_id?: string | null
           confianca?: number | null
           confirmacoes_acomodacoes?: Json | null
           corpo_texto?: string
           created_at?: string
+          criterio_correspondencia?: Database["reconfirmacao"]["Enums"]["criterio_correspondencia"] | null
           divergencias?: string | null
+          email_send_correlacionado_id?: string | null
           email_send_id?: string
+          gerada_automaticamente?: boolean
           id?: string
           internet_message_id?: string
           metodo_interpretacao?: Database["reconfirmacao"]["Enums"]["hotel_reply_interpretation_method"]
@@ -774,6 +839,7 @@ export type Database = {
           openai_tokens_output?: number | null
           origem?: Database["reconfirmacao"]["Enums"]["reply_origin"] | null
           pendencias?: string | null
+          processado_em?: string | null
           recebido_em?: string
           regime_alimentar_confirmado?: boolean | null
           remetente_email?: string | null
@@ -857,17 +923,163 @@ export type Database = {
         }
         Relationships: []
       }
-      notificacoes: {
+      leitura_caixa: {
+        Row: {
+          atualizado_em: string
+          contexto: string
+          cursor_chave: string
+          cursor_recebido_em: string
+          inicio_processamento_automatico: string
+          lease_ate: string | null
+          lease_origem: string | null
+          lease_token: string | null
+          ultima_reconciliacao_curta_em: string | null
+          ultima_reconciliacao_longa_em: string | null
+        }
+        Insert: {
+          atualizado_em?: string
+          contexto: string
+          cursor_chave?: string
+          cursor_recebido_em: string
+          inicio_processamento_automatico: string
+          lease_ate?: string | null
+          lease_origem?: string | null
+          lease_token?: string | null
+          ultima_reconciliacao_curta_em?: string | null
+          ultima_reconciliacao_longa_em?: string | null
+        }
+        Update: {
+          atualizado_em?: string
+          contexto?: string
+          cursor_chave?: string
+          cursor_recebido_em?: string
+          inicio_processamento_automatico?: string
+          lease_ate?: string | null
+          lease_origem?: string | null
+          lease_token?: string | null
+          ultima_reconciliacao_curta_em?: string | null
+          ultima_reconciliacao_longa_em?: string | null
+        }
+        Relationships: []
+      }
+      leitura_execucoes: {
+        Row: {
+          concluida_em: string | null
+          created_at: string
+          cursor_final: string | null
+          cursor_inicial: string | null
+          id: string
+          iniciada_em: string
+          metricas: Json
+          modo: string
+          origem: string | null
+        }
+        Insert: {
+          concluida_em?: string | null
+          created_at?: string
+          cursor_final?: string | null
+          cursor_inicial?: string | null
+          id?: string
+          iniciada_em: string
+          metricas?: Json
+          modo: string
+          origem?: string | null
+        }
+        Update: {
+          concluida_em?: string | null
+          created_at?: string
+          cursor_final?: string | null
+          cursor_inicial?: string | null
+          id?: string
+          iniciada_em?: string
+          metricas?: Json
+          modo?: string
+          origem?: string | null
+        }
+        Relationships: []
+      }
+      leitura_falhas: {
         Row: {
           created_at: string
+          etapa: string | null
+          graph_message_id: string | null
           id: string
-          lida_em: string | null
-          mensagem: string
-          reservation_id: string
-          tipo: Database["reconfirmacao"]["Enums"]["notificacao_tipo"]
+          internet_message_id: string
+          recebido_em: string | null
+          reprocessar_solicitado_em: string | null
+          reprocessar_solicitado_por: string | null
+          reservation_id_candidata: string | null
+          situacao: Database["reconfirmacao"]["Enums"]["leitura_falha_situacao"]
+          tentativas: number
+          ultima_tentativa_em: string | null
+          ultimo_erro: string | null
+          updated_at: string
         }
         Insert: {
           created_at?: string
+          etapa?: string | null
+          graph_message_id?: string | null
+          id?: string
+          internet_message_id: string
+          recebido_em?: string | null
+          reprocessar_solicitado_em?: string | null
+          reprocessar_solicitado_por?: string | null
+          reservation_id_candidata?: string | null
+          situacao?: Database["reconfirmacao"]["Enums"]["leitura_falha_situacao"]
+          tentativas?: number
+          ultima_tentativa_em?: string | null
+          ultimo_erro?: string | null
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          etapa?: string | null
+          graph_message_id?: string | null
+          id?: string
+          internet_message_id?: string
+          recebido_em?: string | null
+          reprocessar_solicitado_em?: string | null
+          reprocessar_solicitado_por?: string | null
+          reservation_id_candidata?: string | null
+          situacao?: Database["reconfirmacao"]["Enums"]["leitura_falha_situacao"]
+          tentativas?: number
+          ultima_tentativa_em?: string | null
+          ultimo_erro?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      notificacoes: {
+        Row: {
+          assunto_email: string | null
+          chave_idempotencia: string | null
+          corpo_email: string | null
+          created_at: string
+          destinatarios: string[]
+          email_atualizado_em: string | null
+          email_rascunho_id: string | null
+          email_status: Database["reconfirmacao"]["Enums"]["notificacao_email_status"]
+          email_tentativas: number
+          email_ultimo_erro: string | null
+          hotel_reply_id: string | null
+          id: string
+          lida_em: string | null
+          mensagem: string
+          reservation_id?: string | null
+          tipo: Database["reconfirmacao"]["Enums"]["notificacao_tipo"]
+        }
+        Insert: {
+          assunto_email?: string | null
+          chave_idempotencia?: string | null
+          corpo_email?: string | null
+          created_at?: string
+          destinatarios?: string[]
+          email_atualizado_em?: string | null
+          email_rascunho_id?: string | null
+          email_status?: Database["reconfirmacao"]["Enums"]["notificacao_email_status"]
+          email_tentativas?: number
+          email_ultimo_erro?: string | null
+          hotel_reply_id?: string | null
           id?: string
           lida_em?: string | null
           mensagem: string
@@ -875,11 +1087,21 @@ export type Database = {
           tipo: Database["reconfirmacao"]["Enums"]["notificacao_tipo"]
         }
         Update: {
+          assunto_email?: string | null
+          chave_idempotencia?: string | null
+          corpo_email?: string | null
           created_at?: string
+          destinatarios?: string[]
+          email_atualizado_em?: string | null
+          email_rascunho_id?: string | null
+          email_status?: Database["reconfirmacao"]["Enums"]["notificacao_email_status"]
+          email_tentativas?: number
+          email_ultimo_erro?: string | null
+          hotel_reply_id?: string | null
           id?: string
           lida_em?: string | null
           mensagem?: string
-          reservation_id?: string
+          reservation_id?: string | null
           tipo?: Database["reconfirmacao"]["Enums"]["notificacao_tipo"]
         }
         Relationships: [
@@ -1069,6 +1291,7 @@ export type Database = {
           graph_message_id: string | null
           id: string
           internet_message_id: string
+          motivo: string
           recebido_em: string | null
           remetente_email: string | null
           situacao: string
@@ -1082,6 +1305,7 @@ export type Database = {
           graph_message_id?: string | null
           id?: string
           internet_message_id: string
+          motivo?: string
           recebido_em?: string | null
           remetente_email?: string | null
           situacao?: string
@@ -1095,6 +1319,7 @@ export type Database = {
           graph_message_id?: string | null
           id?: string
           internet_message_id?: string
+          motivo?: string
           recebido_em?: string | null
           remetente_email?: string | null
           situacao?: string
@@ -1121,6 +1346,7 @@ export type Database = {
       audit_status: {
         Row: {
           agencia: string | null
+          ancora_envio_id: string | null
           auditoria_atualizada_em: string | null
           auditoria_atualizada_por: string | null
           cobranca_tentativas: number | null
@@ -1140,12 +1366,14 @@ export type Database = {
           last_hotel_reply_at: string | null
           last_hotel_reply_id: string | null
           localizador: string | null
+          nova_comunicacao_apos_status_manual: boolean | null
           pagamento_manual: string | null
           qtd_acomodacoes: number | null
           qtd_quartos: number | null
           regime_alimentar_confirmado: boolean | null
           reserva_confirmada: boolean | null
           reservation_id: string | null
+          resposta_status_id: string | null
           status: string | null
           tipo_pendencia_manual: string | null
         }
@@ -1161,6 +1389,19 @@ export type Database = {
       }
     }
     Functions: {
+      atualizar_dominios_broker: {
+        Args: { p_ator: string; p_broker_id: string; p_dominios: string[] }
+        Returns: string[]
+      }
+      decidir_dominio_sugerido: {
+        Args: { p_ator: string; p_decisao: string; p_sugestao_id: string }
+        Returns: undefined
+      }
+      decidir_falha_leitura: {
+        Args: { p_ator: string; p_decisao: string; p_falha_id: string }
+        Returns: undefined
+      }
+      exigir_admin_ativo: { Args: { p_ator: string }; Returns: undefined }
       assinatura_reserva: {
         Args: { p_acomodacoes: Json; p_reserva: Json }
         Returns: string
@@ -1181,6 +1422,62 @@ export type Database = {
         Args: { p_acomodacoes: Json; p_reserva: Json }
         Returns: string
       }
+      atualizar_notificacao_email: {
+        Args: { p_token: string; p_id: string; p_situacao: string; p_rascunho_id?: string | null; p_erro?: string | null; p_maximo_tentativas?: number }
+        Returns: undefined
+      }
+      avancar_cursor_leitura: {
+        Args: { p_token: string; p_recebido_em: string; p_chave: string }
+        Returns: boolean
+      }
+      inicializar_leitura_caixa: {
+        Args: { p_cursor: string; p_inicio_processamento: string }
+        Returns: boolean
+      }
+      inserir_notificacao_idempotente: {
+        Args: { p_notificacao: Json; p_hotel_reply_id: string | null }
+        Returns: string | null
+      }
+      liberar_lease_leitura: {
+        Args: { p_token: string }
+        Returns: boolean
+      }
+      registrar_falha_leitura: {
+        Args: { p_token: string; p_falha: Json; p_maximo_tentativas?: number; p_notificacao?: Json | null }
+        Returns: Json
+      }
+      registrar_reconciliacao_leitura: {
+        Args: { p_token: string; p_tipo: string }
+        Returns: undefined
+      }
+      registrar_resposta: {
+        Args: { p_token: string; p_ator: string; p_resposta: Json; p_reencadeamento?: Json; p_notificacao?: Json | null; p_auditoria?: Json | null }
+        Returns: Json
+      }
+      registrar_resposta_ambigua: {
+        Args: { p_token: string; p_ambigua: Json; p_notificacao?: Json | null }
+        Returns: Json
+      }
+      reivindicar_notificacoes_email: {
+        Args: { p_token: string; p_limite?: number; p_prazo_segundos?: number; p_maximo_tentativas?: number }
+        Returns: Database["reconfirmacao"]["Tables"]["notificacoes"]["Row"][]
+      }
+      renovar_lease_leitura: {
+        Args: { p_token: string; p_duracao_segundos?: number }
+        Returns: boolean
+      }
+      resolver_falha_leitura: {
+        Args: { p_token: string; p_internet_message_id: string }
+        Returns: undefined
+      }
+      sugerir_dominio_broker: {
+        Args: { p_token: string; p_broker_id: string; p_dominio: string; p_internet_message_id: string; p_reservation_id: string | null; p_criterio: Database["reconfirmacao"]["Enums"]["criterio_correspondencia"] }
+        Returns: undefined
+      }
+      tomar_lease_leitura: {
+        Args: { p_origem: string; p_duracao_segundos?: number }
+        Returns: Json
+      }
     }
     Enums: {
       audit_status_manual:
@@ -1195,10 +1492,13 @@ export type Database = {
         | "RESERVA_CANCELADA"
       contact_reliability: "confirmado" | "sugerido" | "obsoleto"
       contact_source: "manual" | "tavily"
-      email_send_kind: "reconfirmacao_inicial" | "reenvio" | "resposta_manual"
+      criterio_correspondencia: "conversa" | "cabecalho" | "assunto" | "localizador_externo"
+      email_send_kind: "reconfirmacao_inicial" | "reenvio" | "resposta_manual" | "cobranca"
       email_send_status: "enviado" | "erro" | "bounce"
-      hotel_reply_interpretation_method: "regex" | "ia" | "manual"
-      notificacao_tipo: "revisao_humana" | "erro_envio" | "sla_esgotado"
+      hotel_reply_interpretation_method: "regex" | "ia" | "manual" | "aviso_automatico" | "falha_entrega"
+      leitura_falha_situacao: "pendente" | "esgotada" | "reprocessada" | "descartada"
+      notificacao_email_status: "nao_aplicavel" | "pendente" | "enviando" | "enviado" | "falhou"
+      notificacao_tipo: "revisao_humana" | "erro_envio" | "sla_esgotado" | "nova_comunicacao" | "falha_leitura"
       reply_origin: "hotel" | "broker" | "indeterminada"
     }
     CompositeTypes: {
@@ -1355,10 +1655,13 @@ export const Constants = {
       ],
       contact_reliability: ["confirmado", "sugerido", "obsoleto"],
       contact_source: ["manual", "tavily"],
-      email_send_kind: ["reconfirmacao_inicial", "reenvio", "resposta_manual"],
+      criterio_correspondencia: ["conversa", "cabecalho", "assunto", "localizador_externo"],
+      email_send_kind: ["reconfirmacao_inicial", "reenvio", "resposta_manual", "cobranca"],
       email_send_status: ["enviado", "erro", "bounce"],
-      hotel_reply_interpretation_method: ["regex", "ia", "manual"],
-      notificacao_tipo: ["revisao_humana", "erro_envio", "sla_esgotado"],
+      hotel_reply_interpretation_method: ["regex", "ia", "manual", "aviso_automatico", "falha_entrega"],
+      leitura_falha_situacao: ["pendente", "esgotada", "reprocessada", "descartada"],
+      notificacao_email_status: ["nao_aplicavel", "pendente", "enviando", "enviado", "falhou"],
+      notificacao_tipo: ["revisao_humana", "erro_envio", "sla_esgotado", "nova_comunicacao", "falha_leitura"],
       reply_origin: ["hotel", "broker", "indeterminada"],
     },
   },

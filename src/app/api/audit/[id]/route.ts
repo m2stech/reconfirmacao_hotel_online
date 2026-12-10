@@ -57,18 +57,28 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
   const broker = reserva.fornecedor ? await buscarBrokerPorNome(supabase, reserva.fornecedor) : null;
 
-  // M15: estado acumulado MAIS RECENTE das confirmações por acomodação — da
-  // última resposta da reserva que o tenha, em qualquer envio (mesma regra
-  // da view audit_status e da leitura de respostas).
+  // M15/M15.1: estado acumulado MAIS RECENTE das confirmações por acomodação —
+  // da última resposta da reserva que o tenha, em qualquer envio, pela ordem de
+  // RECEBIMENTO (desempate pela gravação), mesma regra da view audit_status e do
+  // reencadeamento cronológico: uma resposta antiga recuperada nunca vira a ponta.
   const respostasComEstado = (envios ?? [])
     .flatMap((envio) => (envio.hotel_replies ?? []) as { created_at: string; recebido_em: string; confirmacoes_acomodacoes: unknown }[])
     .filter((resposta) => resposta.confirmacoes_acomodacoes !== null && resposta.confirmacoes_acomodacoes !== undefined)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.recebido_em.localeCompare(a.recebido_em));
+    .sort((a, b) => b.recebido_em.localeCompare(a.recebido_em) || b.created_at.localeCompare(a.created_at));
   const estadoAcomodacoes = respostasComEstado[0]?.confirmacoes_acomodacoes ?? null;
   const acomodacoes = ((reserva.reservation_rooms ?? []) as { ordem: number }[]).sort((a, b) => a.ordem - b.ordem);
 
+  // M15.1: indicador de comunicação recebida depois de um status manual.
+  const { data: auditoria } = await supabase
+    .schema("reconfirmacao")
+    .from("audit_status")
+    .select("nova_comunicacao_apos_status_manual")
+    .eq("reservation_id", id)
+    .maybeSingle();
+
   return NextResponse.json({
     ok: true,
+    novaComunicacaoAposStatusManual: auditoria?.nova_comunicacao_apos_status_manual === true,
     reserva: { ...reserva, reservation_rooms: acomodacoes },
     estadoAcomodacoes,
     envios: envios ?? [],

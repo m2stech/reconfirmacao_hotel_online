@@ -230,6 +230,29 @@ describe("segurança (RF10)", () => {
     );
   });
 
+  it("authenticated não consegue alterar NENHUMA coluna de um envio que já é cobrança (revisão RLS item 1: a `using` também exclui tipo='cobranca')", async () => {
+    const { reservaId } = await criarReserva();
+    const envio = await criarEnvio(reservaId, { tipo: "cobranca", em: "2026-12-01T10:00:00Z", criadoPor: null, assunto: "RE: x - cobrança 1/3" });
+    // A `using` agora também exclui tipo='cobranca': a linha não entra nem na
+    // seleção do UPDATE, então authenticated não consegue tocá-la de forma
+    // alguma — nem convertê-la (escapar da cobrança, que viraria âncora
+    // indevidamente) nem mudar outra coluna qualquer. Sem violação de
+    // `with check` para reportar, o resultado é 0 linhas afetadas (não erro).
+    for (const sql of ["update reconfirmacao.email_sends set tipo = 'reenvio' where id = $1", "update reconfirmacao.email_sends set assunto = 'outro assunto' where id = $1"]) {
+      const r = await comoPapel(db, "authenticated", (tx) => tx.query(sql, [envio]), { sub: CONSULTOR, desfazer: true });
+      expect(r.affectedRows ?? 0).toBe(0);
+    }
+    const atual = await db.query<{ tipo: string; assunto: string }>("select tipo, assunto from reconfirmacao.email_sends where id = $1", [envio]);
+    expect(atual.rows[0]).toEqual({ tipo: "cobranca", assunto: "RE: x - cobrança 1/3" });
+  });
+
+  it("email_sends.reservation_id é imutável, mesmo para service_role (revisão RLS item 2: a correlação da leitura depende dele)", async () => {
+    const { reservaId: reservaA } = await criarReserva();
+    const { reservaId: reservaB } = await criarReserva();
+    const envio = await criarEnvio(reservaA, { em: "2026-12-01T10:00:00Z" });
+    await esperarErro(db.query("update reconfirmacao.email_sends set reservation_id = $1 where id = $2", [reservaB, envio]), /imutável/);
+  });
+
   it("notificação: cliente só altera lida_em; demais colunas imutáveis", async () => {
     const { reservaId } = await criarReserva();
     const n = await db.query<{ id: string }>(
@@ -546,6 +569,85 @@ describe("falhas de leitura e fila de e-mail", () => {
   });
 });
 
+describe("ações administrativas (migration 120400)", () => {
+  async function criarBroker(dominios = "{}") {
+    const id = randomUUID();
+    await db.query("insert into reconfirmacao.brokers (id, nome, dominios_resposta) values ($1, $2, $3)", [id, `B ${id.slice(0, 6)}`, dominios]);
+    return id;
+  }
+
+  it("só service_role executa; ator precisa ser admin ativo; tudo auditado", async () => {
+    const brokerId = await criarBroker();
+    for (const papel of ["authenticated", "anon"] as const) {
+      await esperarErro(
+        comoPapel(db, papel, (tx) => tx.query("select reconfirmacao.atualizar_dominios_broker($1, '{x.example}', $2)", [brokerId, ADMIN]), { sub: ADMIN }),
+        /permission denied/
+      );
+    }
+    await esperarErro(db.query("select reconfirmacao.atualizar_dominios_broker($1, '{x.example}', $2)", [brokerId, CONSULTOR]), /administrador ativo/);
+    await esperarErro(db.query("select reconfirmacao.atualizar_dominios_broker($1, '{x.example}', $2)", [brokerId, INATIVO]), /administrador ativo/);
+
+    const r = await db.query<{ d: string[] }>("select reconfirmacao.atualizar_dominios_broker($1, $2, $3) d", [
+      brokerId,
+      ["Broker-Ficticio.example", " broker-ficticio.example ", "", "sub.broker-ficticio.example"],
+      ADMIN,
+    ]);
+    expect(r.rows[0].d).toEqual(["broker-ficticio.example", "sub.broker-ficticio.example"]);
+    await esperarErro(db.query("select reconfirmacao.atualizar_dominios_broker($1, '{nao_e_dominio}', $2)", [brokerId, ADMIN]), /domínio inválido/);
+    const a = await db.query<{ c: number }>(
+      "select count(*)::int c from reconfirmacao.audit_log where action = 'broker_dominios_atualizados' and entity_id = $1",
+      [brokerId]
+    );
+    expect(a.rows[0].c).toBe(1);
+  });
+
+  it("aprovar sugestão inclui o domínio no cadastro; descartar não; decisão é única", async () => {
+    const brokerId = await criarBroker("{broker-ficticio.example}");
+    const token = await tomarLease();
+    await db.query("select reconfirmacao.sugerir_dominio_broker($1, $2, 'resp.example', '<s1>', null, 'conversa')", [token, brokerId]);
+    await db.query("select reconfirmacao.sugerir_dominio_broker($1, $2, 'isca.example', '<s2>', null, 'cabecalho')", [token, brokerId]);
+    const ids = await db.query<{ id: string; dominio: string }>("select id, dominio from reconfirmacao.broker_dominios_sugeridos where broker_id = $1", [brokerId]);
+    const porDominio = Object.fromEntries(ids.rows.map((l) => [l.dominio, l.id]));
+
+    await db.query("select reconfirmacao.decidir_dominio_sugerido($1, 'aprovado', $2)", [porDominio["resp.example"], ADMIN]);
+    await db.query("select reconfirmacao.decidir_dominio_sugerido($1, 'descartado', $2)", [porDominio["isca.example"], ADMIN]);
+    await esperarErro(db.query("select reconfirmacao.decidir_dominio_sugerido($1, 'aprovado', $2)", [porDominio["isca.example"], ADMIN]), /já decidida/);
+
+    const b = await db.query<{ d: string[] }>("select dominios_resposta d from reconfirmacao.brokers where id = $1", [brokerId]);
+    expect(b.rows[0].d).toEqual(["broker-ficticio.example", "resp.example"]);
+    // Domínio descartado não volta a ser sugerido como pendente.
+    await db.query("select reconfirmacao.sugerir_dominio_broker($1, $2, 'isca.example', '<s3>', null, 'conversa')", [token, brokerId]);
+    const s = await db.query<{ situacao: string }>("select situacao from reconfirmacao.broker_dominios_sugeridos where id = $1", [porDominio["isca.example"]]);
+    expect(s.rows[0].situacao).toBe("descartado");
+  });
+
+  it("falha: reprocessar reabre (zera tentativas); descartar a torna conhecida; sem id do Graph não reabre", async () => {
+    const token = await tomarLease();
+    const comId = `<${randomUUID()}>`;
+    const semId = `<${randomUUID()}>`;
+    await db.query("select reconfirmacao.registrar_falha_leitura($1, $2)", [
+      token,
+      JSON.stringify({ internet_message_id: comId, graph_message_id: "AAMk-ficticio", erro: "zod", permanente: true }),
+    ]);
+    await db.query("select reconfirmacao.registrar_falha_leitura($1, $2)", [token, JSON.stringify({ internet_message_id: semId, erro: "zod", permanente: true })]);
+    const id = async (imid: string) =>
+      (await db.query<{ id: string }>("select id from reconfirmacao.leitura_falhas where internet_message_id = $1", [imid])).rows[0].id;
+
+    await db.query("select reconfirmacao.decidir_falha_leitura($1, 'reprocessar', $2)", [await id(comId), ADMIN]);
+    const f = await db.query<{ situacao: string; tentativas: number; reprocessar_solicitado_em: string | null }>(
+      "select situacao::text, tentativas, reprocessar_solicitado_em from reconfirmacao.leitura_falhas where internet_message_id = $1",
+      [comId]
+    );
+    expect(f.rows[0]).toMatchObject({ situacao: "pendente", tentativas: 0 });
+    expect(f.rows[0].reprocessar_solicitado_em).not.toBeNull();
+
+    await esperarErro(db.query("select reconfirmacao.decidir_falha_leitura($1, 'reprocessar', $2)", [await id(semId), ADMIN]), /script de recuperação/);
+    await db.query("select reconfirmacao.decidir_falha_leitura($1, 'descartar', $2)", [await id(semId), ADMIN]);
+    await esperarErro(db.query("select reconfirmacao.decidir_falha_leitura($1, 'descartar', $2)", [await id(semId), ADMIN]), /já resolvida/);
+    await esperarErro(db.query("select reconfirmacao.decidir_falha_leitura($1, 'descartar', $2)", [await id(comId), CONSULTOR]), /administrador ativo/);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Status com novos envios (§5.6)
 // ---------------------------------------------------------------------------
@@ -675,5 +777,67 @@ describe("backfill de cobranças e rollback", () => {
     await inserirEnvio(b, reserva, "RE: Reconfirmação - cobrança 1/3", ADMIN);
     await expect(b.exec(fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations", MIGRATION_VIEW), "utf8"))).rejects.toThrow(/inconsistentes/);
     await b.close();
+  }, 60_000);
+});
+
+describe("reclassificação das respostas legadas (migration 120500)", () => {
+  const MIGRATION = "20261210120500_reconfirmacao_m151_reclassificacao_legado.sql";
+  const SQL = () => fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations", MIGRATION), "utf8");
+  const IDS = SQL()
+    .match(/\('([0-9a-f-]{36})', '(falha_entrega|aviso_automatico)'\)/g)!
+    .map((t) => t.slice(2, 38));
+
+  async function bancoComLegado(quantas: number, metodo = "ia") {
+    const b = await criarBancoDeTeste({ ate: MIGRATION });
+    await criarUsuario(b, { id: ADMIN, role: "admin" });
+    const hotelId = randomUUID();
+    const reservaId = randomUUID();
+    const envioId = randomUUID();
+    await b.query("insert into reconfirmacao.hotels (id, nome) values ($1, 'Hotel Ficticio Legado')", [hotelId]);
+    await b.query("insert into reconfirmacao.reservations (id, localizador, hotel_id) values ($1, 'LEG001', $2)", [reservaId, hotelId]);
+    await b.query(
+      `insert into reconfirmacao.email_sends (id, reservation_id, tipo, status, destinatario, assunto, corpo_html, created_by)
+       values ($1, $2, 'reconfirmacao_inicial', 'enviado', 'r@hotel-ficticio.invalid', 'x', '<p>x</p>', $3)`,
+      [envioId, reservaId, ADMIN]
+    );
+    // Linhas legadas (manutenção do teste: libera a guarda de inserção).
+    await b.query("select set_config('reconfirmacao.gravacao_leitura', 'on', false)");
+    for (const [i, id] of IDS.slice(0, quantas).entries()) {
+      await b.query(
+        `insert into reconfirmacao.hotel_replies (id, email_send_id, internet_message_id, recebido_em, corpo_texto, metodo_interpretacao, pendencias)
+         values ($1, $2, $3, now(), 'sintetico', $4, 'Mensagem automática; confirmação não determinada.')`,
+        [id, envioId, `<legado-${i}@teste.invalid>`, metodo]
+      );
+    }
+    return b;
+  }
+
+  it("lista completa no estado validado: reclassifica e audita; sem linhas: no-op", async () => {
+    expect(IDS).toHaveLength(11);
+    const b = await bancoComLegado(11);
+    await b.exec(SQL());
+    const r = await b.query<{ m: string; c: number }>(
+      "select metodo_interpretacao::text m, count(*)::int c from reconfirmacao.hotel_replies where gerada_automaticamente group by 1 order by 1"
+    );
+    expect(r.rows).toEqual([
+      { m: "aviso_automatico", c: 5 },
+      { m: "falha_entrega", c: 6 },
+    ]);
+    const a = await b.query<{ c: number }>("select count(*)::int c from reconfirmacao.audit_log where action = 'reclassificacao_resposta_legada'");
+    expect(a.rows[0].c).toBe(11);
+    await b.close();
+
+    const vazio = await criarBancoDeTeste({ ate: MIGRATION });
+    await vazio.exec(SQL());
+    await vazio.close();
+  }, 60_000);
+
+  it("lista parcial ou fora do estado validado: aborta", async () => {
+    const parcial = await bancoComLegado(3);
+    await expect(parcial.exec(SQL())).rejects.toThrow(/abortada/);
+    await parcial.close();
+    const outroMetodo = await bancoComLegado(11, "regex");
+    await expect(outroMetodo.exec(SQL())).rejects.toThrow(/abortada/);
+    await outroMetodo.close();
   }, 60_000);
 });
