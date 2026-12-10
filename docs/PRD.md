@@ -159,6 +159,19 @@ Origem: relato da equipe de Produtos (09/12/2026, repetido de 27/11) de resposta
 10. **Recuperação histórica.** Respostas de hotéis e brokers ignoradas desde 21/10/2026 são recuperadas só após correção homologada, publicada e estável, com simulação prévia e lista aprovada; sem notificações nem e-mails; idempotente; preservando ordem cronológica, status manuais e confirmações mais recentes; até 30 interpretações por IA (regex primeiro), ampliação só com autorização; sem Tavily.
 11. **Preservado:** o assunto dos e-mails e todas as regras do M14 (§4.4) e do M15 (§4.5).
 
+### 4.7 Exportação completa do histórico em PDF (M16 — 2026-12)
+
+Origem: pedido de Evelyn Travassos (04/12/2026) — o botão "Baixar PDF" trazia só a última resposta recebida, insuficiente para registrar as tratativas completas de uma reserva.
+
+1. **Um único botão, no nível da reserva.** Substitui a exportação por resposta individual (um botão por envio, só na mais recente). Disponível independentemente do status, inclusive sem nenhuma comunicação registrada (o PDF é gerado mesmo assim, com a indicação explícita de ausência de histórico).
+2. **Linha do tempo única e cronológica.** Todo envio ao hotel (inicial, reenvio, cobrança, resposta manual), toda resposta recebida (hotel, broker, aviso automático, falha de entrega) e todo encaminhamento ao broker, numa única sequência ordenada pela data efetiva (recebimento ou envio), nunca separada por canal. Respostas ainda não associadas (`reconfirmacao.respostas_ambiguas`) nunca entram. Tentativa de envio malsucedida (`erro`/`bounce`) é identificada como tal, nunca como mensagem entregue.
+3. **Conteúdo íntegro, sem reinterpretação.** O corpo de cada comunicação é mostrado por completo (HTML convertido para texto legível, preservando parágrafos, listas, tabelas e citação — nunca truncado). Única redução admitida: quando o final de uma mensagem é cópia **exata** de uma mensagem já exibida antes no mesmo PDF, substitui-se por uma referência explícita à comunicação original; qualquer caso incerto preserva o texto completo.
+4. **Dados reaproveitados, nunca recalculados.** Reserva, acomodações, confirmações por acomodação e status atual vêm dos mesmos dados já consolidados para o dashboard (`/api/audit/[id]`) — a exportação não interpreta, não soma e não reclassifica nada por conta própria.
+5. **Falha de leitura nunca vira "sem histórico".** Se a consulta de `email_sends`/`broker_sends` falhar ao carregar o detalhe da reserva, a exportação é recusada (com aviso) em vez de gerar um PDF com histórico aparentemente vazio.
+6. **Gerado no navegador, sob demanda.** jsPDF, sem chamada nova a Microsoft Graph, OpenAI ou Tavily; nada é persistido em banco ou storage. Identidade visual SNOW (cabeçalho/rodapé em todas as páginas, paginação "Página X de Y", compreensível em preto e branco) e fonte com suporte Unicode amplo (DejaVu Sans, embutida via `public/fonts/`, com fallback silencioso para a fonte padrão caso o carregamento falhe).
+7. **Transparência sobre o alcance.** Nota fixa no documento informando que ele reflete o que o sistema tem registrado até a geração — nunca afirma cobertura total de tudo que já foi trocado com o hotel (mensagens antigas não recuperadas, comunicação direta pelo Outlook e anexos ficam fora, por ora).
+8. **Fora de escopo deste milestone:** recuperação histórica de mensagens não capturadas (atividade de manutenção independente), tradução integral do histórico, exportação em lote, qualquer alteração em leitura/envio/cobrança.
+
 ---
 
 ## 5. Arquitetura técnica proposta

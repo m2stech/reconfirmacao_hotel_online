@@ -489,7 +489,30 @@ Convenção de branch: `milestone/NN-slug`, a partir de `main`. Cada milestone �
 - [x] Replay somente leitura sobre o histórico real do Graph desde 21/10.
 - [x] Relatório consolidado e procedimento de implantação/rollback — **aguardando autorização de deploy** (merge, migrations em produção e recuperação histórica efetiva continuam fora do escopo autorizado).
 
-## Milestone 16 — Exportação completa do histórico em PDF (planejado)
+## Milestone 16 — Exportação completa do histórico em PDF
+
+**Branch:** `feat/m16-historico-pdf` · **Origem:** PRD M16 v1.0 (10/12/2026), pedido de Evelyn Travassos (04/12/2026) · **Status: CONCLUÍDO (2026-12-10).** Homologação visual dos 3 PDFs sintéticos aprovada pelo usuário; suíte completa (485 testes), typecheck, lint e build limpos; merge em `main` e push autorizados.
+
+**Objetivo:** substituir a exportação de PDF por resposta individual (um botão por envio, só na mais recente, sem identidade visual) por um único botão no nível da reserva, com todo o histórico de comunicações (hotel, Snow, broker) em uma única linha do tempo cronológica. Regras de produto: PRD §4.7.
+
+**Decisões registradas (aprovação de 2026-12-10):**
+- Cabeçalho do PDF só com texto "SNOW OPERADORA" — sem logo (não havia asset de logo dedicado no projeto, só uma assinatura de e-mail).
+- Remoção de citação (RF08.3) só por **dedupe exato**: corta um trecho final só quando é cópia idêntica de uma mensagem já exibida antes no mesmo PDF; qualquer caso incerto preserva o texto completo.
+- Observações adicionais do usuário na aprovação do plano: conversão de HTML preserva todo o conteúdo relevante; nenhuma duplicação de resposta de broker pelos diferentes vínculos (`email_send_id`/`broker_send_id`); suporte Unicode amplo; falha de carregamento das comunicações nunca gera PDF com histórico aparentemente vazio — todas endereçadas (ver Entregáveis).
+
+**Entregáveis:**
+- [x] `src/features/audit/comunicacoes-historico.ts` — normaliza `email_sends`+`hotel_replies`+`broker_sends` (já consolidados por `/api/audit/[id]`, sem recálculo) numa única linha do tempo cronológica; nunca lê `respostas_ambiguas`; dedupe defensivo por `hotel_replies.id` (o encaminhamento ao broker e a resposta correspondente nunca se duplicam porque `hotel_replies` só se aninha sob `email_send_id`, o envio ao hotel vigente no recebimento — M15.1 — mesmo quando a origem é broker).
+- [x] `src/features/audit/html-para-texto-completo.ts` — HTML → texto que preserva tudo (parágrafos, listas, tabelas, conteúdo dentro de `<blockquote>`, entidades HTML nomeadas e numéricas) — nunca corta, ao contrário do conversor usado na interpretação (`hotel-replies/text.ts`).
+- [x] `src/features/audit/citacao.ts` — dedupe de citação exata (RF08.3/8.4), aplicado só aos corpos de saída (`email_sends`/`broker_sends.corpo_html`); `hotel_replies.corpo_texto` é exibido como already-persisted, sem nova remoção.
+- [x] `src/features/audit/acomodacoes.ts` — tipos e formatação de acomodações/confirmações extraídos de `ReservationDetailDialog` para reuso sem duplicar regra.
+- [x] `src/features/audit/export-historico-pdf.ts` + `pdf-utils.ts` — renderizador jsPDF: identidade SNOW (navy/azul/laranja), fonte DejaVu Sans Unicode embutida (`public/fonts/DejaVuSans*.ttf`, licença Bitstream Vera incluída), fallback silencioso para a fonte padrão se o fetch da fonte falhar, cabeçalho/rodapé e "Página X de Y" em todas as páginas, tags textuais por tipo de evento (`[ENVIADO AO HOTEL]`, `[RECEBIDO DO HOTEL]`, `[COBRANÇA]`, `[ENCAMINHADO AO BROKER]`, `[RECEBIDO DO BROKER]`, `[AVISO AUTOMÁTICO]`, `[FALHA DE ENTREGA]`) legíveis em preto e branco, nota de transparência fixa (RF08).
+- [x] `src/app/api/audit/[id]/route.ts` — passa a retornar `statusAtual` (da view `audit_status`, sem recálculo), `usuarioResponsavel` (de `public.profiles`) e `comunicacoesIncompletas` (`true` quando a consulta de `email_sends`/`broker_sends` falha) — sem isso, uma falha de leitura virava `[]` e o PDF ficava indistinguível de "nenhuma comunicação"; o diálogo recusa a exportação (com aviso) quando a flag está ligada.
+- [x] `src/app/dashboard/reservation-detail-dialog.tsx` — botão único "Baixar PDF" no cabeçalho do diálogo; removidos os botões por resposta individual e a importação do módulo antigo.
+- [x] `src/features/hotel-replies/export-pdf.ts` removido (substituído integralmente).
+- [x] `scripts/gerar-pdfs-homologacao-m16.ts` — gera os 3 PDFs sintéticos do PRD §14.1 (reserva simples confirmada; múltiplas acomodações com confirmação parcial; histórico extenso hotel+Snow+broker, incluindo falha de entrega, aviso automático, reenvio, cobrança com dedupe de citação e encaminhamento ao broker) via `vite-node`, sem depender do navegador.
+- [x] Testes automatizados: `comunicacoes-historico.test.ts`, `html-para-texto-completo.test.ts`, `citacao.test.ts`, `pdf-utils.test.ts` — lógica pura testada isoladamente, no mesmo padrão dos milestones anteriores (o renderizador jsPDF em si, client-side/DOM-bound, segue sem teste automatizado, no mesmo padrão do módulo que substituiu — validado só por homologação visual).
+- [x] Suíte completa (485 testes, incluindo toda a regressão de M14/M15/M15.1), typecheck, lint, build.
+- [x] Homologação visual dos 3 PDFs sintéticos — aprovada pelo usuário.
 
 ## Milestone 17 — Busca de contatos (Tavily) e critérios de contato confirmado/sugerido (planejado)
 

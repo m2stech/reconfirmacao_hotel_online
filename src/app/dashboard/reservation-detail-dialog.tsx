@@ -23,45 +23,15 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { STATUS_LABEL, STATUS_MANUAL_OPCOES, validarStatusManual, type StatusAuditoria } from "@/features/audit/status";
-import { baixarRespostaComoPdf } from "@/features/hotel-replies/export-pdf";
-
-type Hospede = { nome: string };
-
-type Acomodacao = {
-  ordem: number;
-  localizador_externo: string | null;
-  categoria: string | null;
-  regime_alimentar: string | null;
-  hospedes: { nome: string; titular?: boolean }[];
-  /** null = quantidade de quartos desconhecida (reserva anterior ao M15). */
-  quantidade_habitacoes: number | null;
-  legado: boolean;
-};
-
-type EstadoAcomodacao = {
-  acomodacao: number;
-  quantidade: number | null;
-  quartos_confirmados: number;
-  numeros_confirmacao: string[];
-  situacao: "CONFIRMADA" | "PARCIAL" | "PENDENTE" | "RECUSADA";
-};
-
-function formatarData(iso: string | null): string {
-  if (!iso) return "—";
-  const [ano, mes, dia] = iso.split("-");
-  return ano && mes && dia ? `${dia}/${mes}/${ano}` : iso;
-}
-
-function descreverEstado(estado: EstadoAcomodacao | undefined): string {
-  if (!estado) return "Sem confirmação registrada";
-  const numeros = estado.numeros_confirmacao.length > 0 ? ` · HCN ${estado.numeros_confirmacao.join(", ")}` : "";
-  if (estado.situacao === "RECUSADA") return "Não confirmada pelo hotel";
-  if (estado.situacao === "PENDENTE") return `Sem confirmação${numeros}`;
-  if (estado.quantidade !== null && estado.quantidade > 1) {
-    return `${estado.quartos_confirmados} de ${estado.quantidade} quartos confirmados${numeros}`;
-  }
-  return `Confirmada${numeros}`;
-}
+import {
+  formatarData,
+  descreverEstado,
+  type Acomodacao,
+  type EstadoAcomodacao,
+  type Hospede,
+} from "@/features/audit/acomodacoes";
+import { montarHistoricoComunicacoes } from "@/features/audit/comunicacoes-historico";
+import { baixarHistoricoComoPdf } from "@/features/audit/export-historico-pdf";
 
 type Reserva = {
   id: string;
@@ -83,22 +53,30 @@ type Reserva = {
   hotels: { nome: string; pais: string | null; idioma: string | null } | null;
 };
 
+type RespostaHotel = {
+  id: string;
+  recebido_em: string;
+  created_at?: string | null;
+  resumo: string | null;
+  corpo_texto: string;
+  metodo_interpretacao?: string | null;
+  gerada_automaticamente?: boolean | null;
+  origem?: "hotel" | "broker" | "indeterminada" | null;
+  remetente_email?: string | null;
+  remetente_nome?: string | null;
+  assunto?: string | null;
+};
+
 type Envio = {
   id: string;
   tipo: string;
   status: string;
   destinatario: string;
   assunto: string;
+  corpo_html?: string | null;
   created_at: string;
   erro_detalhe?: string | null;
-  hotel_replies: {
-    id: string;
-    recebido_em: string;
-    resumo: string | null;
-    corpo_texto: string;
-    metodo_interpretacao?: string | null;
-    gerada_automaticamente?: boolean | null;
-  }[];
+  hotel_replies: RespostaHotel[];
 };
 
 /**
@@ -124,6 +102,7 @@ type EnvioBroker = {
   status: string;
   destinatario: string;
   assunto: string;
+  corpo_html?: string | null;
   created_at: string;
   erro_detalhe?: string | null;
 };
@@ -146,6 +125,10 @@ export function ReservationDetailDialog({
   const [broker, setBroker] = useState<Broker | null>(null);
   const [temEmailDisponivel, setTemEmailDisponivel] = useState(true);
   const [estadoAcomodacoes, setEstadoAcomodacoes] = useState<EstadoAcomodacao[] | null>(null);
+  const [statusAtual, setStatusAtual] = useState<string | null>(null);
+  const [usuarioResponsavel, setUsuarioResponsavel] = useState("—");
+  const [comunicacoesIncompletas, setComunicacoesIncompletas] = useState(false);
+  const [gerandoPdf, setGerandoPdf] = useState(false);
   const [salvando, setSalvando] = useState(false);
 
   const [enviandoParaBroker, setEnviandoParaBroker] = useState(false);
@@ -220,6 +203,9 @@ export function ReservationDetailDialog({
     setTemEmailDisponivel(Boolean(dados.temEmailDisponivel));
     setNovaComunicacao(dados.novaComunicacaoAposStatusManual === true);
     setEstadoAcomodacoes(Array.isArray(dados.estadoAcomodacoes) ? dados.estadoAcomodacoes : null);
+    setStatusAtual(dados.statusAtual ?? null);
+    setUsuarioResponsavel(dados.usuarioResponsavel ?? "—");
+    setComunicacoesIncompletas(dados.comunicacoesIncompletas === true);
     setStatusManual(dados.reserva.status_manual ?? "nenhum");
     setRegimeConfirmado(Boolean(dados.reserva.regime_alimentar_confirmado_manual));
     setPagamentoManual(dados.reserva.pagamento_manual ?? "");
@@ -234,6 +220,33 @@ export function ReservationDetailDialog({
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reservationId]);
+
+  // M16 — exportação completa do histórico em PDF (substitui o antigo PDF
+  // por resposta individual). Nunca gera o documento quando a leitura de
+  // email_sends/broker_sends falhou: um histórico "vazio" nesse caso seria
+  // indistinguível de uma reserva sem comunicações.
+  async function baixarPdf() {
+    if (!reserva) return;
+    if (comunicacoesIncompletas) {
+      toast.error("Não foi possível carregar todas as comunicações desta reserva. Tente novamente antes de exportar.");
+      return;
+    }
+    setGerandoPdf(true);
+    try {
+      const eventos = montarHistoricoComunicacoes(envios, enviosBroker);
+      await baixarHistoricoComoPdf({
+        reserva,
+        estadoAcomodacoes,
+        statusAtual,
+        eventos,
+        usuarioResponsavel,
+      });
+    } catch {
+      toast.error("Falha ao gerar o PDF.");
+    } finally {
+      setGerandoPdf(false);
+    }
+  }
 
   async function enviarComEmailManual() {
     if (!reserva) return;
@@ -390,10 +403,27 @@ export function ReservationDetailDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-2xl sm:max-w-2xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>
-            Detalhe da reserva {reserva?.localizador ?? ""}
-            {reserva ? ` · ${formatarData(reserva.data_checkin)} a ${formatarData(reserva.data_checkout)}` : ""}
-          </DialogTitle>
+          <div className="flex items-start justify-between gap-2 pr-6">
+            <DialogTitle>
+              Detalhe da reserva {reserva?.localizador ?? ""}
+              {reserva ? ` · ${formatarData(reserva.data_checkin)} a ${formatarData(reserva.data_checkout)}` : ""}
+            </DialogTitle>
+            {reserva ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={gerandoPdf}
+                onClick={baixarPdf}
+                title={
+                  comunicacoesIncompletas
+                    ? "Não foi possível carregar todas as comunicações desta reserva — tente novamente."
+                    : undefined
+                }
+              >
+                {gerandoPdf ? "Gerando PDF..." : "Baixar PDF"}
+              </Button>
+            ) : null}
+          </div>
         </DialogHeader>
 
         {carregando || !reserva ? (
@@ -643,13 +673,7 @@ export function ReservationDetailDialog({
                       {envio.status === "erro" ? (
                         <p className="mt-1 text-xs text-destructive">{envio.erro_detalhe}</p>
                       ) : null}
-                      {envio.hotel_replies.map((resposta, indice) => {
-                        const respostaMaisRecenteId = envio.hotel_replies.reduce((maisRecente, atual) =>
-                          new Date(atual.recebido_em) > new Date(maisRecente.recebido_em) ? atual : maisRecente
-                        ).id;
-                        const ehMaisRecente = resposta.id === respostaMaisRecenteId;
-
-                        return (
+                      {envio.hotel_replies.map((resposta, indice) => (
                         <div key={indice} className="mt-1 rounded bg-muted/50 p-2 text-xs">
                           <p className="font-medium">
                             {rotuloDaMensagem(resposta) ? (
@@ -691,29 +715,8 @@ export function ReservationDetailDialog({
                               </div>
                             </details>
                           ) : null}
-                          {ehMaisRecente ? (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="mt-2"
-                              onClick={() =>
-                                reserva &&
-                                baixarRespostaComoPdf({
-                                  reserva,
-                                  resposta,
-                                  textoExibido:
-                                    mostrandoTraducaoId[resposta.id] && traducoes[resposta.id]
-                                      ? traducoes[resposta.id]
-                                      : resposta.corpo_texto,
-                                })
-                              }
-                            >
-                              Baixar PDF
-                            </Button>
-                          ) : null}
                         </div>
-                        );
-                      })}
+                      ))}
 
                       <div className="mt-2 flex gap-2">
                         {envio.status === "erro" ? (

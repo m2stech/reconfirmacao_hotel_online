@@ -39,3 +39,4 @@ npm-debug.log*
 
 .vercel
 .env*
+scripts/__saida-homologacao-m16__/

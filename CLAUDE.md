@@ -58,6 +58,7 @@ Enquanto esse app registration não está configurado, `.env` aponta `MS_GRAPH_A
 - **Classificação antes da interpretação (M15.1)**: `falha_entrega` (devolução — preserva REVISAR + notificação), `aviso_automatico` (sem IA, sem efeito em status) ou `relevante`; remetente de domínio interno (`DOMINIOS_INTERNOS` + domínio da caixa) nunca é resposta, exceto devolução.
 - **Cobrança automática é `email_sends.tipo = 'cobranca'`** (não `reenvio`) e nunca é âncora de status; resposta manual com "Aguardar nova resposta" desmarcado (`solicita_resposta = false`) também não.
 - **Localizador externo** só associa com envio prévio ao broker, domínio de resposta autorizado (`brokers.dominios_resposta`, editável só pelo admin) e token completo; hífen faz parte do código. Domínio desconhecido → `respostas_ambiguas.motivo = 'dominio_nao_reconhecido'`, nunca associação.
+- **Exportação em PDF (M16) é um único botão por reserva** (`src/features/audit/export-historico-pdf.ts`, via `montarHistoricoComunicacoes`), com todo o histórico de comunicações numa linha do tempo cronológica — nunca um PDF por resposta individual. Conteúdo íntegro, sem truncar (`html-para-texto-completo.ts` nunca corta histórico citado, ao contrário de `hotel-replies/text.ts`, que é para interpretação); única redução admitida é o dedupe de citação **exata** (`citacao.ts`). `/api/audit/[id]` expõe `comunicacoesIncompletas` — o diálogo recusa gerar o PDF (nunca gera um histórico "vazio" por falha de leitura) enquanto essa flag estiver ligada.
 
 ## Testes: nunca efeito colateral real (ver PRD §7)
 
