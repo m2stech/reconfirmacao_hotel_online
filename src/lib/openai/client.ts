@@ -11,6 +11,11 @@ import { SCHEMA_INTERPRETACAO, type InterpretacaoResposta } from "./schema";
 const OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions";
 const MODEL = "gpt-5-nano";
 
+// Codex (achado médio): timeout por chamada, para que um fetch pendurado
+// não consuma todo o orçamento de tempo de uma execução sem deixar margem
+// para persistir o que já foi decidido.
+const TIMEOUT_MS = 20_000;
+
 export const OPENAI_INPUT_USD_POR_MILHAO = 0.05;
 export const OPENAI_OUTPUT_USD_POR_MILHAO = 0.4;
 
@@ -232,6 +237,7 @@ export async function interpretarRespostaIA(
         },
       },
     }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
   if (!resposta.ok) {
@@ -300,6 +306,7 @@ export async function traduzirTextoIA(texto: string): Promise<ResultadoTraducaoI
         { role: "user", content: texto },
       ],
     }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
   if (!resposta.ok) {

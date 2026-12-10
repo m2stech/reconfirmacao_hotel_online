@@ -6,6 +6,14 @@ import "server-only";
 
 const GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0";
 
+// Codex (achado médio): nenhuma chamada externa tinha timeout. Uma única
+// requisição ao Graph (ou ao token endpoint) travada podia consumir todo o
+// orçamento de tempo de uma execução (prazo ~45s, lease de 90s) sem deixar
+// margem para persistir o que já tinha sido decidido antes de travar —
+// pior ainda, sem nem retornar controle para o catch de erro transitório
+// (leitura_falhas) que assume uma falha RÁPIDA, não um fetch pendurado.
+const TIMEOUT_MS = 20_000;
+
 type TokenCache = { accessToken: string; expiresAt: number };
 let tokenCache: TokenCache | null = null;
 
@@ -28,6 +36,7 @@ async function obterAccessToken(): Promise<string> {
       scope: "https://graph.microsoft.com/.default",
       grant_type: "client_credentials",
     }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -64,6 +73,7 @@ export async function graphFetch(path: string, init: GraphRequestInit = {}): Pro
       "Content-Type": "application/json",
       ...init.headers,
     },
+    signal: init.signal ?? AbortSignal.timeout(TIMEOUT_MS),
   });
 }
 

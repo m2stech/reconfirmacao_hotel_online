@@ -47,6 +47,44 @@ describe("graphFetch (client credentials, nunca chamada real — PRD §7)", () =
     expect(graphInit.headers.Authorization).toBe("Bearer fake-token");
   });
 
+  // Codex (achado médio): sem timeout, uma chamada pendurada consumia todo o
+  // orçamento de tempo de uma execução sem deixar margem para persistir
+  // progresso.
+  it("aplica um timeout (AbortSignal) em toda chamada, token e Graph", async () => {
+    const fetchMock = mockFetchToken();
+    fetchMock.mockImplementation((url: string) =>
+      url.includes("login.microsoftonline.com")
+        ? Promise.resolve(new Response(JSON.stringify({ access_token: "fake-token", expires_in: 3599 }), { status: 200 }))
+        : Promise.resolve(new Response("{}", { status: 200 }))
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { graphFetch } = await import("./client");
+    await graphFetch("/users/teste@exemplo.test/mailFolders");
+
+    for (const chamada of fetchMock.mock.calls) {
+      const init = chamada[1] as RequestInit;
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
+  it("não sobrescreve um signal já passado pelo chamador", async () => {
+    const fetchMock = mockFetchToken();
+    fetchMock.mockImplementation((url: string) =>
+      url.includes("login.microsoftonline.com")
+        ? Promise.resolve(new Response(JSON.stringify({ access_token: "fake-token", expires_in: 3599 }), { status: 200 }))
+        : Promise.resolve(new Response("{}", { status: 200 }))
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { graphFetch } = await import("./client");
+    const controlador = new AbortController();
+    await graphFetch("/users/teste@exemplo.test/mailFolders", { signal: controlador.signal });
+
+    const [, graphInit] = fetchMock.mock.calls[1];
+    expect((graphInit as RequestInit).signal).toBe(controlador.signal);
+  });
+
   it("reutiliza o token em cache dentro da validade, sem novo round-trip ao login.microsoftonline.com", async () => {
     const fetchMock = mockFetchToken();
     fetchMock.mockImplementation((url: string) => {

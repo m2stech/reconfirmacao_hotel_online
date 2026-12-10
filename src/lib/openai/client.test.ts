@@ -116,4 +116,17 @@ describe("interpretarRespostaIA — erro nunca repassa o corpo bruto do provedor
       return true;
     });
   });
+
+  // Codex (achado médio): sem timeout, uma chamada pendurada à OpenAI
+  // consumia todo o orçamento de tempo de uma execução.
+  it("aplica um timeout (AbortSignal) na chamada", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-proj-segredo-de-teste-nao-real");
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), { status: 200 })
+    );
+    global.fetch = fetchMock;
+    await interpretarRespostaIA(RESERVA, "corpo qualquer").catch(() => undefined);
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
 });
