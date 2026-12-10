@@ -6,6 +6,35 @@ Formato de cada entrada: data, título curto, o que mudou e por quê (não só o
 
 ---
 
+## 2026-12-10 — M15.1: implantação em produção (encerramento do milestone)
+
+Autorização recebida para executar o procedimento de implantação (migrations, merge, deploy, reativação) documentado na entrada anterior. Executado integralmente nesta sessão, nesta ordem, sem incidentes.
+
+**Pré-checagem.** Nenhuma execução antiga em andamento (sem risco de colisão: horário da aplicação das migrations, 15h18 UTC, fora das janelas do Cron diário — 10h e 11h UTC — por margem de >18h). Schema `reconfirmacao` confirmado como pré-M15.1 (13 tabelas do M1–M15 presentes; nenhuma tabela nova do M15.1; enums sem os valores novos) antes de aplicar qualquer migration — a listagem de migrations da Management API não reflete essa história porque as migrations deste sistema sempre foram aplicadas via execução direta de SQL (não pelo endpoint de migrations versionado), então a verificação foi feita direto no catálogo do Postgres, não na lista de versões.
+
+**Migrations aplicadas (produção, via Management API, uma de cada vez, nesta ordem):** `20261210120000` (enums) → `20261210120100` (estrutura: `leitura_caixa`, `leitura_falhas`, `leitura_execucoes`, triggers de integridade e de exigência de gravação pela leitura) → `20261210120200` (RPCs) → `20261210120300` (view `audit_status` nova) → `20261210120400` (admin) → `20261210120500` (reclassificação do legado — guarda de contagem validada: 13 "Mensagem automática" na produção, igual ao esperado; resultado 5 `aviso_automatico` + 6 `falha_entrega` = 11 reclassificadas, igual ao diagnóstico) → `20261210120600` (integridade `broker_sends`) → `20261210120700` (`sent_at_graph`) → `20261210120800` (integridade `email_sends`). Todas sem erro, sem abort de guarda.
+
+**Resultado da homologação em produção (antes/depois, §11.3).** Comparação `audit_status` real, 90 reservas, antes e imediatamente depois de aplicar as migrations estruturais e de dados: **zero mudança de status**; 5 diferenças, todas do mesmo formato esperado (`last_hotel_reply_id` que a view antiga escondia por causa da âncora e a nova expõe, com o `reserva_confirmada` correspondente) — exatamente o comportamento do §10.3 ("informação operacional nunca some"), conferido reserva a reserva, nenhuma inesperada. Grants confirmados: `authenticated` só com SELECT em `email_sends`; `service_role` com INSERT/UPDATE/SELECT. Triggers `hotel_replies_exigir_gravacao_pela_leitura` e `respostas_ambiguas_exigir_gravacao_pela_leitura` confirmados ativos.
+
+**Desempenho da `audit_status` nova (medição real, não estimativa).** `EXPLAIN (ANALYZE, BUFFERS)` direto em produção: **Execution Time 10.9 ms**, Planning Time 6.0 ms, 100% cache hit (3.452 buffers, todos `shared hit`, zero leitura de disco). Consistente com a estimativa da entrada anterior (8.3 ms na view antiga).
+
+**Merge e deploy.** Merge `--no-ff` de `feat/m15-1-captura-respostas` em `main`: commit `ddbac3c` (15 commits, sem conflito — branch era fast-forward de `main`). Push para `origin/main`; deploy automático da Vercel (integração Git) promovido à produção. Suíte completa (453 testes), `tsc --noEmit` e `next build` reexecutados em `main` pós-merge: todos limpos.
+
+**Reativação controlada.** `LEITURA_BLOQUEADA=true` definida na Vercel ANTES do deploy (efetiva só a partir do código novo — ver achado A5 da entrada anterior); confirmada em produção (`GET /api/jobs/ler-respostas` com `CRON_SECRET` real → 503 "em manutenção"). `leitura_caixa` inicializada (`inicializar_leitura_caixa`): cursor = deploy − 48h, `inicio_processamento_automatico` = instante do deploy, sem lease. Flag removida (redeploy necessário para a Vercel aplicar a remoção às funções já em execução — confirmado: a primeira chamada após remover a variável ainda respondia 503 até o redeploy).
+
+**Primeira execução real em produção (homologação pós-deploy, não simulação).** `GET /api/jobs/ler-respostas` com `CRON_SECRET` real, HTTP 200: 90 mensagens encontradas na janela de 48h, 31 processadas, 6 já conhecidas, 53 nossas, 26 sem correspondência, 5 anteriores ao corte (corretamente delegadas à recuperação, não gravadas), **0 registradas** (nenhuma resposta nova nessa janela recente — esperado, dado que o replay do dia já tinha coberto o histórico até agora), **zero ambíguas, zero domínio não reconhecido, zero `sem_envio_vigente`, zero falhas**, 0 chamadas de IA (custo zero), reconciliação longa concluída sem achados, outbox sem notificações pendentes, **cursor avançou** (de 2026-12-08 15:25 para 2026-12-10 14:38 UTC) e o lease foi liberado corretamente ao final (`lease_token`/`lease_ate` voltam a `null`). Execução registrada em `leitura_execucoes` (9 segundos de duração). Nenhum e-mail real foi enviado a hotel nenhum (a leitura nunca envia; o outbox só envia notificação interna, e não houve nenhuma pendente nesta execução).
+
+**Agendadores.** Vercel Cron diário (`vercel.json`, inalterado desde o M10 por limite do plano Hobby — ver nota na entrada do M14/M15) continua agendado normalmente; a rota agora usa a leitura centralizada. Não existe agendador externo de 15 min em produção (seção 1 do PRD/plano descreve a arquitetura ideal; na prática o plano Hobby da Vercel nunca permitiu o cron de 15 min — ver `docs/PLAN.md`, correção pós-merge do M15 — então o passo "pausar o agendador externo" do checklist da entrada anterior não teve aplicação real nesta implantação, só o Cron diário e o botão manual).
+
+**Débitos técnicos remanescentes (aceitos, não bloqueantes):**
+- Recuperação histórica (mensagens perdidas antes deste deploy) permanece fora de escopo, aguardando autorização separada; scripts de escrita continuam bloqueados.
+- Resíduos de A3 (teto de reanálise cobre só alguns tipos de campo) e A4 (orçamento de IA/transacionalidade/validação por associação da reinterpretação) ficam como pendências específicas da recuperação histórica.
+- Sem agendador externo de 15 min (plano Hobby da Vercel): leitura roda 1x/dia pelo Cron nativo, mais o botão manual sob demanda — trade-off já aceito desde o M10/M14.
+
+**Commit do merge:** `ddbac3c`. **Status do deploy:** Ready, produção, alias `reconfirmacao-hotel-online.vercel.app` promovido. **M15.1 encerrado. M16 liberado para planejamento.**
+
+---
+
 ## 2026-12-10 — M15.1: encerramento — correções finais de C1/A1/A2/A5 (commit final abaixo)
 
 Decisão de escopo do usuário: a recuperação histórica deixa de ser requisito para encerrar o M15.1 ou iniciar o M16 — passa a ser atividade de manutenção independente, posterior à implantação. Esta entrega corrige **exclusivamente** C1, A1, A2 e A5, reproduzindo os três cenários exatos que o Codex reproduziu contra o commit `be5b918` (verdict "REPROVADO PARA IMPLANTAÇÃO"). C2 e A6 permanecem encerrados (entrada anterior). Os resíduos de A3/A4 (teto de reanálise para vários tipos de campo; orçamento de IA/transacionalidade/validação por associação da reinterpretação) ficam registrados como pendências **específicas da recuperação histórica**, que continua bloqueada de produção até autorização e resolução delas; o orçamento de 30 chamadas de IA da recuperação é preservado.
