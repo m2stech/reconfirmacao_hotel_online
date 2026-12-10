@@ -207,6 +207,114 @@ describe("listagem centralizada + regras de correspondência", () => {
     expect(r.mensagens.length).toBeGreaterThan(0);
   });
 
+  it("Codex C1: aoPagina recebe o processamento intercalado com a listagem (não espera todas as páginas)", async () => {
+    // Só a mensagem na BORDA de cada página (timestamp máximo da página) é
+    // retida para possível empate com a próxima — o resto flui de imediato.
+    const paginas = [
+      [
+        mensagemBruta({ id: "a", internetMessageId: "<a@x.test>", receivedDateTime: "2026-10-02T10:00:00Z" }),
+        mensagemBruta({ id: "b", internetMessageId: "<b@x.test>", receivedDateTime: "2026-10-02T10:01:00Z" }),
+      ],
+      [
+        mensagemBruta({ id: "c", internetMessageId: "<c@x.test>", receivedDateTime: "2026-10-02T10:02:00Z" }),
+        mensagemBruta({ id: "d", internetMessageId: "<d@x.test>", receivedDateTime: "2026-10-02T10:03:00Z" }),
+      ],
+      [mensagemBruta({ id: "e", internetMessageId: "<e@x.test>", receivedDateTime: "2026-10-02T10:04:00Z" })],
+    ];
+    vi.stubGlobal("fetch", mockGraphFetchPaginado(paginas));
+    const { listarMensagensDesde } = await import("./read-mail");
+    const recebidas: string[][] = [];
+    const r = await listarMensagensDesde({
+      desde: new Date("2026-10-01T00:00:00Z"),
+      aoPagina: async (pagina) => {
+        recebidas.push(pagina.map((m) => m.id));
+      },
+    });
+    expect(recebidas).toEqual([["a"], ["b", "c"], ["d", "e"]]);
+    expect(r.mensagens.map((m) => m.id)).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  it("Codex C1: mesmo com o prazo esgotado DURANTE a listagem, as páginas já buscadas chegam a aoPagina (nunca zero processado)", async () => {
+    const paginas = Array.from({ length: 5 }, (_, i) => [
+      mensagemBruta({ id: `q${i}`, internetMessageId: `<q${i}@x.test>`, receivedDateTime: `2026-10-02T10:0${i}:00Z` }),
+    ]);
+    const mockFetch = mockGraphFetchPaginado(paginas);
+    vi.stubGlobal("fetch", mockFetch);
+    const { listarMensagensDesde } = await import("./read-mail");
+    let chamadas = 0;
+    // Prazo vence depois da 1ª página processada — simula uma listagem
+    // lenta/grande que, antes da correção, consumia TODO o orçamento sem
+    // entregar nada ao processador.
+    const prazo = Date.now() + 10;
+    const r = await listarMensagensDesde({
+      desde: new Date("2026-10-01T00:00:00Z"),
+      prazo,
+      aoPagina: async () => {
+        chamadas += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      },
+    });
+    expect(chamadas).toBeGreaterThan(0);
+    expect(chamadas).toBeLessThan(5);
+    expect(r.completa).toBe(false);
+  });
+
+  it("Codex C1: mensagens com o MESMO receivedDateTime na borda de duas páginas não são divididas — ficam na mesma entrega a aoPagina", async () => {
+    // A 1ª página do Graph termina com 2 mensagens no mesmo instante; a 2ª
+    // página começa com uma 3ª mensagem do MESMO instante (Graph as separou
+    // entre páginas). As 3 precisam chegar juntas, nunca a 3ª isolada.
+    const paginas = [
+      [
+        mensagemBruta({ id: "t0", internetMessageId: "<t0@x.test>", receivedDateTime: "2026-10-02T10:00:00Z" }),
+        mensagemBruta({ id: "t1", internetMessageId: "<t1@x.test>", receivedDateTime: "2026-10-02T10:05:00Z" }),
+        mensagemBruta({ id: "t2", internetMessageId: "<t2@x.test>", receivedDateTime: "2026-10-02T10:05:00Z" }),
+      ],
+      [mensagemBruta({ id: "t3", internetMessageId: "<t3@x.test>", receivedDateTime: "2026-10-02T10:05:00Z" })],
+      [mensagemBruta({ id: "t4", internetMessageId: "<t4@x.test>", receivedDateTime: "2026-10-02T10:06:00Z" })],
+    ];
+    vi.stubGlobal("fetch", mockGraphFetchPaginado(paginas));
+    const { listarMensagensDesde } = await import("./read-mail");
+    const recebidas: string[][] = [];
+    await listarMensagensDesde({
+      desde: new Date("2026-10-01T00:00:00Z"),
+      aoPagina: async (pagina) => {
+        recebidas.push([...pagina.map((m) => m.id)]);
+      },
+    });
+    // t1/t2/t3 estão todos no mesmo instante (10:05): o corte conservador
+    // os mantém juntos até a página final (t4, instante diferente) resolver
+    // o empate — nunca divide um grupo empatado entre duas entregas.
+    expect(recebidas).toEqual([["t0"], ["t1", "t2", "t3", "t4"]]);
+  });
+
+  it("Codex C1: erro numa página não descarta o que já foi entregue a aoPagina nas páginas anteriores", async () => {
+    const mockFetch = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ access_token: "fake-token", expires_in: 3599 }), { status: 200 })
+    );
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          value: [mensagemBruta({ id: "ok0", internetMessageId: "<ok0@x.test>" })],
+          "@odata.nextLink": "https://graph.microsoft.com/v1.0/users/teste@exemplo.test/messages?$skip=1",
+        }),
+        { status: 200 }
+      )
+    );
+    mockFetch.mockResolvedValueOnce(new Response("erro interno", { status: 500 }));
+    vi.stubGlobal("fetch", mockFetch);
+    const { listarMensagensDesde } = await import("./read-mail");
+    const recebidas: string[][] = [];
+    await expect(
+      listarMensagensDesde({
+        desde: new Date("2026-10-01T00:00:00Z"),
+        aoPagina: async (pagina) => {
+          recebidas.push(pagina.map((m) => m.id));
+        },
+      })
+    ).rejects.toThrow();
+    expect(recebidas).toEqual([["ok0"]]);
+  });
+
   it("M15.1: pede ordem crescente, janela e ids imutáveis (somente GET)", async () => {
     const mockFetch = mockGraphFetch([mensagemBruta()]);
     vi.stubGlobal("fetch", mockFetch);

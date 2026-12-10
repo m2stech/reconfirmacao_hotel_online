@@ -78,7 +78,7 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
       const brokers = await lerTodasAsPaginas((inicio, fim) =>
         db()
           .from("broker_sends")
-          .select(`id, reservation_id, broker_id, destinatario, assunto, graph_conversation_id, internet_message_id, graph_message_id, created_at, ${colunasReserva}, brokers(id, email, dominios_resposta)`)
+          .select(`id, reservation_id, broker_id, destinatario, assunto, graph_conversation_id, internet_message_id, graph_message_id, created_at, created_by, ${colunasReserva}, brokers(id, email, dominios_resposta)`)
           .eq("status", "enviado")
           .order("id")
           .range(inicio, fim)
@@ -97,6 +97,8 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
             enviosHotel: [],
             datasEnviosSucesso: [],
             dominiosPorEnvioBroker: new Map(),
+            enviosBroker: [],
+            ultimoEnvioHotelQualquerStatus: null,
           };
           reservas.set(id, existente);
         }
@@ -154,11 +156,34 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
         const reserva = reservaDe(b.reservation_id, r);
         reserva.datasEnviosSucesso.push(b.created_at);
         reserva.dominiosPorEnvioBroker.set(b.id, { brokerId: broker?.id ?? b.broker_id ?? null, dominios: unicos });
+        reserva.enviosBroker.push({ id: b.id, dataEnvio: b.created_at, tipo: "broker", createdBy: b.created_by });
         enviosBrokerPorReserva.set(b.reservation_id, [
           ...(enviosBrokerPorReserva.get(b.reservation_id) ?? []),
           { brokerSendId: b.id, brokerId: broker?.id ?? b.broker_id ?? null, dataEnvio: b.created_at, dominiosAutorizados: unicos },
         ]);
         externoDaReserva.set(b.reservation_id, r.localizador_externo);
+      }
+
+      // Codex A1: reservas com envio ao broker mas SEM NENHUM envio bem-
+      // sucedido ao hotel precisam de uma âncora (email_send_id é FK
+      // obrigatória) — o envio ao hotel mais recente, qualquer status,
+      // nunca usado para decidir origem/correlação, só para não perder a
+      // resposta (antes: "sem_envio_vigente", descartada em silêncio).
+      const idsSemEnvioHotelComBroker = [...enviosBrokerPorReserva.keys()].filter((id) => (reservas.get(id)?.enviosHotel.length ?? 0) === 0);
+      for (const lote of emLotes(idsSemEnvioHotelComBroker)) {
+        const { data: qualquerEnvio, error: erroQualquerEnvio } = await db()
+          .from("email_sends")
+          .select("id, reservation_id, created_at, created_by, tipo")
+          .in("reservation_id", lote)
+          .order("created_at", { ascending: false });
+        if (erroQualquerEnvio) throw erroQualquerEnvio;
+        const vistos = new Set<string>();
+        for (const e of qualquerEnvio ?? []) {
+          if (vistos.has(e.reservation_id)) continue;
+          vistos.add(e.reservation_id);
+          const reserva = reservas.get(e.reservation_id);
+          if (reserva) reserva.ultimoEnvioHotelQualquerStatus = { id: e.id, dataEnvio: e.created_at, tipo: e.tipo, createdBy: e.created_by };
+        }
       }
 
       // Localizadores externos: só das reservas com envio ao broker (sem ele

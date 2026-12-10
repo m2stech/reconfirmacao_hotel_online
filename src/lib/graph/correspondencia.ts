@@ -113,17 +113,22 @@ function contemLocalizador(assuntoNormalizado: string, localizador: string): boo
 
 /**
  * `alvo` aparece em `texto` como token completo: sem letra ou dígito colado
- * antes ou depois (sem diferença de caixa). Hífen/barra/espaço delimitam.
+ * antes ou depois (sem diferença de caixa). Hífen/barra/espaço delimitam —
+ * EXCETO com `hifenNoToken: true` (localizador externo, Codex C2): aí o
+ * hífen conta como parte do token, para que um código curto (ex. "9999999")
+ * não "case" dentro de um código composto maior ("999-9999999") só porque o
+ * hífen não é letra/dígito.
  */
-export function contemToken(texto: string, alvo: string): boolean {
+export function contemToken(texto: string, alvo: string, opcoes?: { hifenNoToken?: boolean }): boolean {
   const procurado = alvo.trim().toLowerCase();
   const onde = texto.toLowerCase();
   if (!procurado) return false;
+  const ehCaractereDoToken = (c: string) => /[\p{L}\p{N}]/u.test(c) || (opcoes?.hifenNoToken === true && c === "-");
   let posicao = onde.indexOf(procurado);
   while (posicao >= 0) {
     const antes = onde[posicao - 1] ?? "";
     const depois = onde[posicao + procurado.length] ?? "";
-    if (!/[\p{L}\p{N}]/u.test(antes) && !/[\p{L}\p{N}]/u.test(depois)) return true;
+    if (!ehCaractereDoToken(antes) && !ehCaractereDoToken(depois)) return true;
     posicao = onde.indexOf(procurado, posicao + 1);
   }
   return false;
@@ -156,8 +161,8 @@ export function localizarCodigoExterno(
   assuntoNormalizado: string,
   textoNovo: string
 ): "assunto" | "corpo" | null {
-  if (contemToken(assuntoNormalizado, codigo)) return "assunto";
-  if (contemToken(textoNovo, codigo)) return "corpo";
+  if (contemToken(assuntoNormalizado, codigo, { hifenNoToken: true })) return "assunto";
+  if (contemToken(textoNovo, codigo, { hifenNoToken: true })) return "corpo";
   return null;
 }
 

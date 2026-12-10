@@ -32,6 +32,7 @@ import { criarDestinoRpc, criarRepositorioLeitura, dominiosInternosConfigurados 
 import {
   LeasePerdido,
   criarOrcamentoIA,
+  listarEProcessarIntercalado,
   metricasVazias,
   processarMensagens,
   type FalhaParaReprocessar,
@@ -82,7 +83,7 @@ export function leituraBloqueada(): boolean {
 }
 
 const FONTE_GRAPH: FonteMensagens = {
-  listar: ({ desde, ate, prazo }) => listarMensagensDesde({ desde, ate, prazo }),
+  listar: ({ desde, ate, prazo, aoPagina }) => listarMensagensDesde({ desde, ate, prazo, aoPagina }),
   buscarPorId: (id) => buscarMensagemPorId(id),
 };
 
@@ -138,10 +139,13 @@ export async function executarLeituraProducao(
     const opcoesBase = { caixa, corte, orcamentoIA, equipeEmail, agora, dominiosInternos: dominiosInternosConfigurados() };
 
     // ---------------- incremental ----------------
+    // Codex C1: lista e processa INTERCALADO, página por página (ver
+    // `listarEProcessarIntercalado`) — uma janela grande/lenta que
+    // consumisse todo o `prazo` só listando não deixava nenhuma mensagem ser
+    // processada (cursor retido indefinidamente, relendo a mesma janela do
+    // zero a cada execução).
     const desde = new Date(cursorInicial.getTime() - SOBREPOSICAO_MS);
-    const listagem = await fonte.listar({ desde, prazo });
-    const incremental = await processarMensagens(listagem.mensagens, conhecidas, indice, deps, { ...opcoesBase, prazo });
-    incremental.metricas.listagemCompleta = listagem.completa;
+    const incremental = await listarEProcessarIntercalado(fonte, { desde, prazo }, conhecidas, indice, deps, opcoesBase);
     metricasTotais = incremental.metricas;
 
     let cursorAvancou = false;
@@ -161,11 +165,9 @@ export async function executarLeituraProducao(
     if (tipo && sobraTempo && !incremental.interrompida) {
       modoRegistro = tipo === "longa" ? "reconciliacao_longa" : "reconciliacao_curta";
       const janela = tipo === "longa" ? RECONCILIACAO_LONGA.janelaMs : RECONCILIACAO_CURTA.janelaMs;
-      const lista = await fonte.listar({ desde: new Date(agora() - janela), ate: desde, prazo });
-      const r = await processarMensagens(lista.mensagens, conhecidas, indice, deps, { ...opcoesBase, prazo });
-      r.metricas.listagemCompleta = lista.completa;
+      const r = await listarEProcessarIntercalado(fonte, { desde: new Date(agora() - janela), ate: desde, prazo }, conhecidas, indice, deps, opcoesBase);
       // Concluída = listou tudo e decidiu tudo (sem retidas). Senão, repete na próxima.
-      const concluida = lista.completa && !r.interrompida && r.metricas.adiadas === 0 && r.metricas.falhas === r.metricas.falhasEsgotadas;
+      const concluida = r.listagemCompleta && !r.interrompida && r.metricas.adiadas === 0 && r.metricas.falhas === r.metricas.falhasEsgotadas;
       if (concluida) {
         await rpc.rpc("registrar_reconciliacao_leitura", { p_token: token, p_tipo: tipo }).then(({ error }) => {
           if (error) throw error;

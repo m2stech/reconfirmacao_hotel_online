@@ -57,6 +57,8 @@ function reservaIndexada(over: Partial<ReservaIndexada> & { reservationId: strin
     enviosHotel: [{ id: `${over.reservationId}-inicial`, dataEnvio: "2026-12-01T10:00:00Z", tipo: "reconfirmacao_inicial", createdBy: "u1" }],
     datasEnviosSucesso: ["2026-12-01T10:00:00Z"],
     dominiosPorEnvioBroker: new Map(),
+    enviosBroker: [],
+    ultimoEnvioHotelQualquerStatus: null,
     ...over,
   };
 }
@@ -247,6 +249,23 @@ describe("processarMensagens", () => {
     expect(r.destino.chamadas.some((c) => c.tipo === "resposta")).toBe(false);
   });
 
+  it("Codex C2: localizador externo de domínio não reconhecido de OUTRA reserva não é ofuscado por correspondência fraca (só assunto)", async () => {
+    // Assunto bate (fraco) com res-a; corpo traz o código externo de res-b,
+    // mas de um domínio não autorizado para o broker de res-b — antes da
+    // correção, a resolução por assunto "ganhava" e registrava em res-a.
+    const r = await executar([
+      msg({
+        id: "m-conflito",
+        subject: "RE: Reconfirmação LOCA01",
+        remetente: "alguem@dominio-desconhecido.example",
+        bodyContent: "<p>Segue o código do fornecedor 72345678.</p>",
+        receivedDateTime: "2026-12-03T10:00:00Z",
+      }),
+    ]);
+    expect(r.decisoes[0].tipo).toBe("dominio_nao_reconhecido");
+    expect(r.destino.chamadas.some((c) => c.tipo === "resposta")).toBe(false);
+  });
+
   it("sugere domínio quando o broker responde na conversa de um domínio não autorizado (cadastro intocado)", async () => {
     const r = await executar([msg({ id: "m7", conversationId: "conv-broker-b", remetente: "agente@novo-dominio-broker.example", receivedDateTime: "2026-12-03T10:00:00Z" })]);
     expect(r.decisoes[0].tipo).toBe("registrada");
@@ -395,6 +414,38 @@ describe("processarMensagens", () => {
     const r = await processarMensagens([msg({ id: "v1", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:00:00Z" })], new Set(), indice, { repositorio, destino, interpretar: interpretadorFake() }, opcoes());
     expect(r.decisoes[0].envioVigenteId).toBe("res-a-inicial");
   });
+
+  it("Codex A1: resposta a um envio SÓ AO BROKER (sem envio bem-sucedido ao hotel) é registrada, não descartada", async () => {
+    const indice = indicePadrao();
+    const reservaB = indice.reservas.get("res-b")!;
+    // Sem nenhum envio bem-sucedido ao hotel: envioVigente(enviosHotel) é null.
+    reservaB.enviosHotel = [];
+    reservaB.enviosBroker = [{ id: "bs-b1", dataEnvio: "2026-12-02T10:00:00Z", tipo: "broker", createdBy: "u2" }];
+    // Precisa de um envio ao hotel QUALQUER status só para ancorar a FK.
+    reservaB.ultimoEnvioHotelQualquerStatus = { id: "res-b-erro", dataEnvio: "2026-12-01T09:00:00Z", tipo: "reconfirmacao_inicial", createdBy: "u1" };
+    const destino = criarDestinoSimulacao();
+    const repositorio = { carregarIndice: async () => indice, carregarIdsConhecidos: async () => new Set<string>(), carregarContexto: async (id: string) => contexto(id) };
+    const r = await processarMensagens(
+      [msg({ id: "a1-broker", conversationId: "conv-broker-b", remetente: "ops@broker-ficticio.example", receivedDateTime: "2026-12-03T10:00:00Z" })],
+      new Set(),
+      indice,
+      { repositorio, destino, interpretar: interpretadorFake() },
+      opcoes()
+    );
+    expect(r.decisoes[0].tipo).toBe("registrada");
+    const chamada = destino.chamadas.find((c) => c.tipo === "resposta")!.dados as { resposta: { email_send_id: string; broker_send_id: string | null } };
+    expect(chamada.resposta.email_send_id).toBe("res-b-erro");
+    expect(chamada.resposta.broker_send_id).toBe("bs-b1");
+  });
+
+  it("Codex A1: sem envio ao broker correlacionado e sem envio ao hotel bem-sucedido, continua sem_envio_vigente", async () => {
+    const indice = indicePadrao();
+    indice.reservas.get("res-a")!.enviosHotel = [];
+    const destino = criarDestinoSimulacao();
+    const repositorio = { carregarIndice: async () => indice, carregarIdsConhecidos: async () => new Set<string>(), carregarContexto: async (id: string) => contexto(id) };
+    const r = await processarMensagens([msg({ id: "a1-sem", conversationId: "conv-a" })], new Set(), indice, { repositorio, destino, interpretar: interpretadorFake() }, opcoes());
+    expect(r.decisoes[0].tipo).toBe("sem_envio_vigente");
+  });
 });
 
 describe("remetente interno (empresa)", () => {
@@ -465,6 +516,67 @@ describe("reprocessamento de falha reaberta pelo administrador", () => {
       agora: Date.now,
     });
     expect(semPrazo).toEqual({ solicitadas: 3, resolvidas: 0, inexistentes: 0, retidas: 3 });
+  });
+});
+
+describe("Codex C1 — listarEProcessarIntercalado (listagem + processamento intercalados entre páginas)", () => {
+  function fonteDePaginas(paginas: MensagemGraph[][], opts: { completa?: boolean } = {}) {
+    return {
+      listar: async ({ aoPagina }: { aoPagina?: (p: readonly MensagemGraph[]) => Promise<void> }) => {
+        const todas: MensagemGraph[] = [];
+        for (const pagina of paginas) {
+          if (aoPagina) await aoPagina(pagina);
+          todas.push(...pagina);
+        }
+        return { mensagens: todas, completa: opts.completa ?? true };
+      },
+    };
+  }
+
+  function deps(destino: DestinoLeitura) {
+    return { repositorio: { carregarIndice: async () => indicePadrao(), carregarIdsConhecidos: async () => new Set<string>(), carregarContexto: async (id: string) => contexto(id) }, destino, interpretar: interpretadorFake() };
+  }
+
+  it("acumula o prefixo contínuo de decididas ao longo de VÁRIAS páginas (nenhuma processada dentro de uma mesma chamada só)", async () => {
+    const { listarEProcessarIntercalado } = await import("./mailbox-reader");
+    const destino = criarDestinoSimulacao();
+    const paginas = [
+      [msg({ id: "pg1", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:00:00Z" })],
+      [msg({ id: "pg2", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:01:00Z" })],
+    ];
+    const r = await listarEProcessarIntercalado(fonteDePaginas(paginas), { desde: new Date("2026-12-01"), prazo: Date.now() + 60_000 }, new Set(), indicePadrao(), deps(destino), opcoes());
+    expect(r.metricas.registradas).toBe(2);
+    expect(r.ultimaDecidida?.chave).toBe("<pg2@hotel-ficticio.invalid>");
+    expect(r.listagemCompleta).toBe(true);
+  });
+
+  it("uma página com mensagem ADIADA (orçamento de IA) fecha o prefixo — página seguinte, mesmo decidida, não reabre nem avança a âncora do cursor", async () => {
+    const { listarEProcessarIntercalado } = await import("./mailbox-reader");
+    const destino = criarDestinoSimulacao();
+    const paginas = [
+      [msg({ id: "ia1", conversationId: "conv-a", bodyContent: "exige-ia", receivedDateTime: "2026-12-05T10:00:00Z" })],
+      [msg({ id: "ia2", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:01:00Z" })],
+    ];
+    const r = await listarEProcessarIntercalado(fonteDePaginas(paginas), { desde: new Date("2026-12-01"), prazo: Date.now() + 60_000 }, new Set(), indicePadrao(), deps(destino), { ...opcoes(), limiteChamadasIA: 0 });
+    expect(r.decisoes.map((d) => d.tipo)).toEqual(["adiada", "registrada"]);
+    // A âncora do cursor fica null: a 1ª mensagem (adiada) já fecha o prefixo.
+    expect(r.ultimaDecidida).toBeNull();
+  });
+
+  it("erro na listagem (página seguinte falhou) preserva o processamento das páginas anteriores — listagemCompleta=false, interrompida=true", async () => {
+    const { listarEProcessarIntercalado } = await import("./mailbox-reader");
+    const destino = criarDestinoSimulacao();
+    const fonteComErro = {
+      listar: async ({ aoPagina }: { aoPagina?: (p: readonly MensagemGraph[]) => Promise<void> }) => {
+        if (aoPagina) await aoPagina([msg({ id: "ok1", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:00:00Z" })]);
+        throw new Error("Falha ao listar mensagens (HTTP 500)");
+      },
+    };
+    const r = await listarEProcessarIntercalado(fonteComErro, { desde: new Date("2026-12-01"), prazo: Date.now() + 60_000 }, new Set(), indicePadrao(), deps(destino), opcoes());
+    expect(r.decisoes.map((d) => d.tipo)).toEqual(["registrada"]);
+    expect(r.listagemCompleta).toBe(false);
+    expect(r.interrompida).toBe(true);
+    expect(r.ultimaDecidida?.chave).toBe("<ok1@hotel-ficticio.invalid>");
   });
 });
 

@@ -33,4 +33,17 @@ describe("htmlParaTexto", () => {
     expect(htmlParaTexto(null)).toBe("");
     expect(htmlParaTexto(undefined)).toBe("");
   });
+
+  it("corta em <blockquote> mesmo sem marcador textual de citação (Codex C2)", () => {
+    const html =
+      "<p>Confirmado, obrigado.</p><blockquote><p>De: consultor@empresa.com</p><p>Localizador ABC123 e código do fornecedor 999-9999999.</p></blockquote>";
+    const resultado = htmlParaTexto(html);
+    expect(resultado).toBe("Confirmado, obrigado.");
+    expect(resultado).not.toContain("999-9999999");
+  });
+
+  it("corta em <blockquote> com atributos (ex. type=\"cite\")", () => {
+    const html = '<p>Ok.</p><blockquote type="cite"><p>Histórico citado com ABC999.</p></blockquote>';
+    expect(htmlParaTexto(html)).toBe("Ok.");
+  });
 });

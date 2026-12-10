@@ -77,7 +77,7 @@ function isoGraph(data: Date): string {
 export type ListagemDaCaixa = {
   /** Em ordem crescente de recebimento (desempate: internetMessageId/id). */
   mensagens: MensagemGraph[];
-  /** false = o prazo acabou antes da última página; as mensagens devolvidas são um prefixo. */
+  /** false = o prazo acabou (ou uma página falhou) antes da última página; as mensagens devolvidas são um prefixo. */
   completa: boolean;
   paginas: number;
 };
@@ -90,10 +90,26 @@ export type ListagemDaCaixa = {
  * lido com `completa: false`: como a ordem é crescente, o que ficou de fora é
  * sempre o final, e a próxima execução retoma pelo cursor.
  *
+ * Codex C1: com `aoPagina`, cada página é entregue ao chamador IMEDIATAMENTE
+ * (antes de buscar a próxima), para que o processamento aconteça intercalado
+ * com a listagem — sem isto, uma janela grande/lenta podia consumir todo o
+ * `prazo` só listando, devolvendo zero mensagens processadas e retendo o
+ * cursor indefinidamente (a próxima execução relia a mesma janela do zero).
+ * Mensagens com o MESMO `receivedDateTime` na borda de duas páginas são
+ * retidas e entregues junto com a próxima página (nunca divididas), para que
+ * o desempate por chave funcione mesmo quando o Graph as separa.
+ * Um erro numa página NÃO descarta as páginas anteriores já entregues a
+ * `aoPagina` — só interrompe a listagem a partir dali (`completa: false`).
+ *
  * Ids imutáveis (`Prefer: IdType="ImmutableId"`): não mudam quando a
  * mensagem é movida de pasta. Somente GET — nunca marca como lida.
  */
-export async function listarMensagensDesde(params: { desde: Date; ate?: Date; prazo?: number }): Promise<ListagemDaCaixa> {
+export async function listarMensagensDesde(params: {
+  desde: Date;
+  ate?: Date;
+  prazo?: number;
+  aoPagina?: (pagina: readonly MensagemGraph[]) => Promise<void>;
+}): Promise<ListagemDaCaixa> {
   const caixa = caixaAutorizada();
   const filtros = [`receivedDateTime ge ${isoGraph(params.desde)}`];
   if (params.ate) filtros.push(`receivedDateTime lt ${isoGraph(params.ate)}`);
@@ -105,23 +121,53 @@ export async function listarMensagensDesde(params: { desde: Date; ate?: Date; pr
   });
 
   const mensagens: MensagemGraph[] = [];
+  let pendentes: MensagemGraph[] = [];
   let proximaUrl: string | null = `/users/${caixa}/messages?${query.toString()}`;
   let paginas = 0;
-  while (proximaUrl) {
-    if (params.prazo !== undefined && Date.now() > params.prazo) {
-      return { mensagens: ordenarPorRecebimento(mensagens), completa: false, paginas };
+  let completa = true;
+
+  const entregar = async (pagina: MensagemGraph[]) => {
+    if (pagina.length === 0) return;
+    mensagens.push(...pagina);
+    if (params.aoPagina) await params.aoPagina(pagina);
+  };
+
+  try {
+    while (proximaUrl) {
+      if (params.prazo !== undefined && Date.now() > params.prazo) {
+        completa = false;
+        break;
+      }
+      const resposta: Response = await graphFetch(proximaUrl, { headers: { Prefer: 'IdType="ImmutableId"' } });
+      if (!resposta.ok) {
+        const corpo = await resposta.text();
+        throw new ErroGraph(resposta.status, `Falha ao listar mensagens (HTTP ${resposta.status}): ${corpo.slice(0, 300)}`);
+      }
+      const dados = (await resposta.json()) as { value?: MensagemGraphBruta[]; "@odata.nextLink"?: string };
+      const temProximaPagina = Boolean(dados["@odata.nextLink"]);
+      const paginaOrdenada = ordenarPorRecebimento([...pendentes, ...(dados.value ?? []).map(normalizarMensagem)]);
+      pendentes = [];
+      if (temProximaPagina && paginaOrdenada.length > 0) {
+        const ultimoTempo = paginaOrdenada[paginaOrdenada.length - 1].receivedDateTime;
+        if (ultimoTempo) {
+          const indiceCorte = paginaOrdenada.findIndex((m) => m.receivedDateTime === ultimoTempo);
+          pendentes = paginaOrdenada.splice(indiceCorte);
+        }
+      }
+      await entregar(paginaOrdenada);
+      proximaUrl = dados["@odata.nextLink"] ?? null;
+      paginas += 1;
     }
-    const resposta: Response = await graphFetch(proximaUrl, { headers: { Prefer: 'IdType="ImmutableId"' } });
-    if (!resposta.ok) {
-      const corpo = await resposta.text();
-      throw new ErroGraph(resposta.status, `Falha ao listar mensagens (HTTP ${resposta.status}): ${corpo.slice(0, 300)}`);
-    }
-    const dados = (await resposta.json()) as { value?: MensagemGraphBruta[]; "@odata.nextLink"?: string };
-    mensagens.push(...(dados.value ?? []).map(normalizarMensagem));
-    proximaUrl = dados["@odata.nextLink"] ?? null;
-    paginas += 1;
+  } catch (erro) {
+    // Páginas já entregues a `aoPagina` (e já processadas pelo chamador) não
+    // são descartadas — só a listagem a partir daqui é interrompida. O erro
+    // é sempre relançado (o chamador decide: mailbox-run.ts trata como
+    // listagem incompleta, sem perder o que já foi processado).
+    await entregar(pendentes);
+    throw erro;
   }
-  return { mensagens: ordenarPorRecebimento(mensagens), completa: true, paginas };
+  await entregar(pendentes);
+  return { mensagens, completa, paginas };
 }
 
 /**

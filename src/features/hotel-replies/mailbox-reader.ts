@@ -72,6 +72,20 @@ export type ReservaIndexada = {
   datasEnviosSucesso: string[];
   /** brokerSendId → domínios autorizados (sugestão de domínio). */
   dominiosPorEnvioBroker: Map<string, { brokerId: string | null; dominios: string[] }>;
+  /**
+   * Codex A1: envios ao broker bem-sucedidos desta reserva, indexados para
+   * servir de âncora quando não existe NENHUM envio bem-sucedido ao hotel —
+   * sem isto, uma resposta a um envio só ao broker (ex. o envio ao hotel
+   * falhou) era descartada em silêncio (`sem_envio_vigente`).
+   */
+  enviosBroker: EnvioHotelIndexado[];
+  /**
+   * Único envio ao hotel (QUALQUER status, o mais recente) — só usado como
+   * âncora de `email_send_id` (FK obrigatória) quando a resposta se
+   * correlacionou com um envio ao broker e não existe envio ao hotel
+   * bem-sucedido. Nunca usado para decidir origem/correlação.
+   */
+  ultimoEnvioHotelQualquerStatus: EnvioHotelIndexado | null;
 };
 
 export type IndiceLeitura = {
@@ -95,7 +109,13 @@ export type ContextoReserva = {
 };
 
 export interface FonteMensagens {
-  listar(params: { desde: Date; ate?: Date; prazo: number }): Promise<{ mensagens: MensagemGraph[]; completa: boolean }>;
+  listar(params: {
+    desde: Date;
+    ate?: Date;
+    prazo: number;
+    /** Codex C1: entrega cada página assim que chega, para processar intercalado com a listagem. */
+    aoPagina?: (pagina: readonly MensagemGraph[]) => Promise<void>;
+  }): Promise<{ mensagens: MensagemGraph[]; completa: boolean }>;
   /** Uma mensagem pelo id imutável (reprocessamento de falha reaberta); null = não existe mais. */
   buscarPorId?(id: string): Promise<MensagemGraph | null>;
 }
@@ -331,6 +351,14 @@ export type ResultadoExecucao = {
   ultimaDecidida: { recebidoEm: string; chave: string } | null;
   /** Execução interrompida (prazo) antes do fim da lista. */
   interrompida: boolean;
+  /**
+   * Codex C1: o prefixo continuou aberto (todas as mensagens deste lote
+   * decididas, nenhuma retida) até o FIM deste lote — usado pelo chamador
+   * para acumular `ultimaDecidida` corretamente entre lotes/páginas
+   * processados em chamadas separadas (uma vez fechado, lotes seguintes já
+   * decididos não podem "reabrir" o prefixo geral).
+   */
+  prefixoAberto: boolean;
 };
 
 type Dependencias = {
@@ -431,7 +459,7 @@ export async function processarMensagens(
     }
   }
 
-  return { decisoes, metricas, ultimaDecidida, interrompida };
+  return { decisoes, metricas, ultimaDecidida, interrompida, prefixoAberto };
 
   // -------------------------------------------------------------------------
 
@@ -513,6 +541,17 @@ export async function processarMensagens(
 
     if (resolucao.tipo === "ambigua") return registrarAmbigua(mensagem, base, resolucao.candidatas);
 
+    // C2 (Codex): localizador externo de domínio não reconhecido apontando
+    // para OUTRA reserva não pode ser ofuscado por uma correspondência FRACA
+    // (só assunto) resolvida para esta reserva — resolve os dois indícios
+    // juntos antes de aceitar a associação por assunto.
+    const indiciosConflitantes = porExterno.dominioNaoReconhecido.filter(
+      (i) => naJanela(i.reservationId) && i.reservationId !== resolucao.reservationId
+    );
+    if (indiciosConflitantes.length > 0 && !resolucao.correspondencias.some((c) => c.forte)) {
+      return registrarDominioNaoReconhecido(mensagem, base, indiciosConflitantes);
+    }
+
     const reservationId = resolucao.reservationId;
     const reserva = indice.reservas.get(reservationId);
     if (!reserva) return { ...base, tipo: "sem_correspondencia" };
@@ -530,12 +569,20 @@ export async function processarMensagens(
 
     if (opcoes.corte && Date.parse(recebidoEm) < opcoes.corte.getTime()) return { ...comReserva, tipo: "anterior_ao_corte" };
 
-    const vigente = envioVigente(reserva.enviosHotel, recebidoEm);
-    if (!vigente) return { ...comReserva, tipo: "sem_envio_vigente" };
-
     const contexto = await carregarContexto(reservationId);
     if (!contexto) return { ...comReserva, tipo: "sem_correspondencia", motivo: "reserva sem contexto" };
     const { origem, brokerSendId } = determinarOrigem(resolucao.correspondencias, mensagem.remetente, contexto.contatosParaOrigem);
+
+    const vigenteHotel = envioVigente(reserva.enviosHotel, recebidoEm);
+    // Codex A1: sem envio bem-sucedido ao HOTEL, mas a resposta se
+    // correlacionou com um envio ao BROKER (origem="broker") — usa esse
+    // envio ao broker como âncora em vez de descartar a resposta
+    // (`sem_envio_vigente`). `email_send_id` (FK obrigatória) recebe o
+    // último envio ao hotel de qualquer status, só como referência.
+    const vigenteBroker = !vigenteHotel && origem === "broker" && brokerSendId ? reserva.enviosBroker.find((e) => e.id === brokerSendId) ?? null : null;
+    if (!vigenteHotel && !vigenteBroker) return { ...comReserva, tipo: "sem_envio_vigente" };
+    if (vigenteBroker && !reserva.ultimoEnvioHotelQualquerStatus) return { ...comReserva, tipo: "sem_envio_vigente", motivo: "sem envio ao hotel para ancorar a FK" };
+    const vigente = vigenteHotel ?? { id: reserva.ultimoEnvioHotelQualquerStatus!.id, dataEnvio: reserva.ultimoEnvioHotelQualquerStatus!.dataEnvio, tipo: reserva.ultimoEnvioHotelQualquerStatus!.tipo, createdBy: vigenteBroker!.createdBy };
 
     const classificacao = classificarMensagem({
       assunto: mensagem.subject,
@@ -896,6 +943,67 @@ export async function processarMensagens(
     conhecidas.add(base.internetMessageId);
     return reservas.length === 1 ? detalhe : { ...detalhe, tipo: "ambigua" };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Codex C1 — listagem + processamento intercalados, com acúmulo do prefixo
+// contínuo entre PÁGINAS/LOTES de uma mesma listagem (não só dentro de um
+// único array de mensagens). Extraído para ser testável sem Supabase: só
+// depende de `FonteMensagens`/`Dependencias`, os mesmos dublês de
+// `processarMensagens`. `mailbox-run.ts` usa isto para o passo incremental
+// (e pode reusar para a reconciliação) em vez de só chamar
+// `fonte.listar` e depois `processarMensagens` sobre o resultado completo —
+// que esperava a listagem terminar antes de processar qualquer mensagem e
+// podia consumir todo o `prazo` sem decidir nada (cursor retido
+// indefinidamente, C1 do diagnóstico Codex).
+// ---------------------------------------------------------------------------
+
+export type ResultadoListagemProcessada = ResultadoExecucao & { listagemCompleta: boolean };
+
+export async function listarEProcessarIntercalado(
+  fonte: Pick<FonteMensagens, "listar">,
+  params: { desde: Date; ate?: Date; prazo: number },
+  conhecidas: Set<string>,
+  indice: IndiceLeitura,
+  deps: Dependencias,
+  opcoesBase: Omit<OpcoesExecucao, "prazo">
+): Promise<ResultadoListagemProcessada> {
+  const acumulado: ResultadoExecucao = { decisoes: [], metricas: metricasVazias(), ultimaDecidida: null, interrompida: false, prefixoAberto: true };
+  let listagemCompleta = true;
+
+  const processarPagina = async (pagina: readonly MensagemGraph[]) => {
+    const r = await processarMensagens(pagina, conhecidas, indice, deps, { ...opcoesBase, prazo: params.prazo });
+    acumulado.decisoes.push(...r.decisoes);
+    acumulado.metricas = somarMetricas(acumulado.metricas, r.metricas);
+    if (acumulado.prefixoAberto) {
+      if (r.ultimaDecidida) acumulado.ultimaDecidida = r.ultimaDecidida;
+      acumulado.prefixoAberto = r.prefixoAberto;
+    }
+    if (r.interrompida) acumulado.interrompida = true;
+  };
+
+  try {
+    const listagem = await fonte.listar({ desde: params.desde, ate: params.ate, prazo: params.prazo, aoPagina: processarPagina });
+    listagemCompleta = listagem.completa;
+  } catch {
+    // Página de listagem falhou (ex. erro HTTP do Graph): as páginas
+    // anteriores já foram processadas por `processarPagina` e contam no
+    // acumulado. Só a listagem a partir daqui fica incompleta — a próxima
+    // execução retoma de onde o cursor ficou (nunca perde o processado).
+    listagemCompleta = false;
+    acumulado.interrompida = true;
+  }
+
+  return { ...acumulado, listagemCompleta };
+}
+
+function somarMetricas(a: MetricasLeitura, b: MetricasLeitura): MetricasLeitura {
+  const r = metricasVazias();
+  for (const chave of Object.keys(r) as (keyof MetricasLeitura)[]) {
+    if (chave === "listagemCompleta") r.listagemCompleta = a.listagemCompleta && b.listagemCompleta;
+    else (r[chave] as number) = (a[chave] as number) + (b[chave] as number);
+  }
+  return r;
 }
 
 function contabilizar(m: MetricasLeitura, d: DecisaoMensagem): void {

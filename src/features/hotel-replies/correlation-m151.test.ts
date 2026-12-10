@@ -44,6 +44,17 @@ describe("contemToken", () => {
     expect(contemToken("ref 123-4567890", "123-4567890")).toBe(true);
     expect(contemToken("ref 123-45678901", "123-4567890")).toBe(false);
   });
+
+  it("com hifenNoToken: um código curto não casa DENTRO de um código composto maior (Codex C2)", () => {
+    // Sem a opção, o hífen conta como fronteira e "9999999" acha o sufixo
+    // de "999-9999999" — falso positivo para um código de outra reserva.
+    expect(contemToken("ref 999-9999999", "9999999")).toBe(true);
+    expect(contemToken("ref 999-9999999", "9999999", { hifenNoToken: true })).toBe(false);
+    // O código composto inteiro continua casando normalmente.
+    expect(contemToken("ref 999-9999999", "999-9999999", { hifenNoToken: true })).toBe(true);
+    // Fronteira fora do hífen continua exigida.
+    expect(contemToken("ref A999-9999999", "999-9999999", { hifenNoToken: true })).toBe(false);
+  });
 });
 
 describe("domínio", () => {
