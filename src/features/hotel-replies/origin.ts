@@ -18,6 +18,8 @@ export type CorrespondenciaDeMensagem = {
   origem: "hotel" | "broker";
   criterio: CriterioCorrespondencia;
   brokerSendId: string | null;
+  /** M15.1: força do vínculo (localizador externo no corpo é fraco). Ausente = pela regra do critério. */
+  forte?: boolean;
 };
 
 export type ContatosParaOrigem = {
@@ -60,7 +62,7 @@ export function determinarOrigem(
 ): OrigemDeterminada {
   if (correspondencias.length === 0) return INDETERMINADA;
 
-  const fortes = correspondencias.filter((c) => c.criterio !== "assunto");
+  const fortes = correspondencias.filter((c) => (c.forte !== undefined ? c.forte : c.criterio !== "assunto"));
   if (fortes.length > 0) {
     const origensFortes = new Set(fortes.map((c) => c.origem));
     if (origensFortes.size !== 1) return INDETERMINADA;

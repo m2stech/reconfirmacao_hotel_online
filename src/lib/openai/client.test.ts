@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { montarDadosIA, validarInterpretacao, type DadosReservaParaIA } from "./client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FalhaOpenAI, interpretarRespostaIA, montarDadosIA, validarInterpretacao, type DadosReservaParaIA } from "./client";
 
 // Sem chamada real à OpenAI: só a montagem da entrada e a validação da saída.
 const RESERVA: DadosReservaParaIA = {
@@ -78,5 +78,55 @@ describe("validarInterpretacao (Zod)", () => {
     ["enum inválido", { reserva_confirmada: "TALVEZ" }],
   ])("rejeita %s", (_nome, alteracao) => {
     expect(() => validarInterpretacao({ ...SAIDA_VALIDA, ...alteracao })).toThrow(/inválida/);
+  });
+});
+
+describe("interpretarRespostaIA — erro nunca repassa o corpo bruto do provedor (ai-prompt-guard #5)", () => {
+  const ORIGINAL_FETCH = global.fetch;
+  afterEach(() => {
+    global.fetch = ORIGINAL_FETCH;
+    vi.unstubAllEnvs();
+  });
+
+  it("HTTP de erro: a mensagem nunca inclui o corpo da resposta (que pode trazer trecho da chave)", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-proj-segredo-de-teste-nao-real");
+    global.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: { message: "Incorrect API key provided: sk-proj-***abcd", type: "invalid_request_error", code: "invalid_api_key" } }), { status: 401 })
+    ) as unknown as typeof fetch;
+    await expect(interpretarRespostaIA(RESERVA, "corpo qualquer")).rejects.toSatisfy((erro: unknown) => {
+      expect(erro).toBeInstanceOf(FalhaOpenAI);
+      const mensagem = (erro as Error).message;
+      expect(mensagem).not.toContain("sk-proj");
+      expect(mensagem).toContain("HTTP 401");
+      expect((erro as FalhaOpenAI).permanente).toBe(true);
+      return true;
+    });
+  });
+
+  it("JSON inválido na resposta: mensagem fixa, nunca o SyntaxError do Node com trecho da saída do modelo", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-proj-segredo-de-teste-nao-real");
+    global.fetch = vi.fn(
+      async () => new Response(JSON.stringify({ choices: [{ message: { content: "{ não é json, contém dados confidenciais do hóspede" } }] }), { status: 200 })
+    ) as unknown as typeof fetch;
+    await expect(interpretarRespostaIA(RESERVA, "corpo qualquer")).rejects.toSatisfy((erro: unknown) => {
+      expect(erro).toBeInstanceOf(FalhaOpenAI);
+      expect((erro as Error).message).toBe("Resposta da OpenAI não é JSON válido.");
+      expect((erro as FalhaOpenAI).permanente).toBe(true);
+      return true;
+    });
+  });
+
+  // Codex (achado médio): sem timeout, uma chamada pendurada à OpenAI
+  // consumia todo o orçamento de tempo de uma execução.
+  it("aplica um timeout (AbortSignal) na chamada", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-proj-segredo-de-teste-nao-real");
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), { status: 200 })
+    );
+    global.fetch = fetchMock;
+    await interpretarRespostaIA(RESERVA, "corpo qualquer").catch(() => undefined);
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 });

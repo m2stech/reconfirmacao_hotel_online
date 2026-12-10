@@ -32,6 +32,7 @@ async function montarAmbiente(hotelEmails: Linha[]) {
     graphMessageId: "graph-1",
     conversationId: "conv-1",
     internetMessageId: "<m@snow.test>",
+    sentDateTime: "2026-12-01T10:00:00Z",
   });
   vi.doMock("@/lib/graph/send-mail", () => ({ enviarEmail: enviarEmailMock }));
   const registrarEnvioMock = vi.fn().mockResolvedValue({ id: "send-1" });

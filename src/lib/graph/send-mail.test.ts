@@ -32,7 +32,7 @@ describe("enviarEmail (mock total do Graph — nenhuma chamada real, PRD §7.1)"
       if (url.includes("/messages/msg-1?")) {
         return Promise.resolve(
           new Response(
-            JSON.stringify({ id: "msg-1", conversationId: "conv-1", internetMessageId: "<abc@exemplo>" }),
+            JSON.stringify({ id: "msg-1", conversationId: "conv-1", internetMessageId: "<abc@exemplo>", sentDateTime: "2026-12-10T10:00:00Z" }),
             { status: 200 }
           )
         );
@@ -53,6 +53,7 @@ describe("enviarEmail (mock total do Graph — nenhuma chamada real, PRD §7.1)"
       graphMessageId: "msg-1",
       conversationId: "conv-1",
       internetMessageId: "<abc@exemplo>",
+      sentDateTime: "2026-12-10T10:00:00Z",
     });
 
     const chamadaDeCriacao = fetchMock.mock.calls.find((chamada) => String(chamada[0]).endsWith("/messages"));

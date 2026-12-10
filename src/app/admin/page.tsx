@@ -22,6 +22,12 @@ const SECOES = [
     descricao: "Ações administrativas e operacionais registradas no sistema.",
     href: "/admin/auditoria",
   },
+  {
+    numero: "04",
+    titulo: "Leitura da caixa",
+    descricao: "Domínios de resposta dos brokers, falhas de leitura e últimas execuções.",
+    href: "/admin/leitura",
+  },
 ];
 
 async function AdminHubGuarded() {
@@ -61,7 +67,7 @@ export default function AdminPage() {
       >
         <h1 className="text-2xl font-semibold sm:text-3xl">Administração</h1>
         <p className="mt-2 text-sm text-primary-foreground/80 sm:text-base">
-          Gestão de usuários, custos de IA e auditoria do sistema.
+          Gestão de usuários, custos de IA, auditoria e leitura da caixa.
         </p>
       </div>
 

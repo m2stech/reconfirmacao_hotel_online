@@ -50,7 +50,15 @@ export async function updateSession(request: NextRequest) {
       .eq("id", user.id)
       .single();
 
-    if (profile?.active === false && request.nextUrl.pathname !== "/inativo") {
+    // Codex (achado médio): fail-closed. `profile?.active === false` só
+    // bloqueava quando a linha existia e active era explicitamente false —
+    // se a consulta falhasse (erro de rede/RLS) ou o profile não existisse,
+    // `profile` ficava `null`/`undefined`, `profile?.active` virava
+    // `undefined`, e `undefined === false` é `false`: o middleware deixava
+    // passar um usuário cujo status não pôde ser confirmado como ativo.
+    // `!== true` trata qualquer caso que não seja explicitamente "ativo"
+    // (inativo, profile ausente, consulta com erro) como não autorizado.
+    if (profile?.active !== true && request.nextUrl.pathname !== "/inativo") {
       return NextResponse.redirect(new URL("/inativo", request.url));
     }
 

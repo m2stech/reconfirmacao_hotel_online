@@ -11,6 +11,11 @@ import { SCHEMA_INTERPRETACAO, type InterpretacaoResposta } from "./schema";
 const OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions";
 const MODEL = "gpt-5-nano";
 
+// Codex (achado médio): timeout por chamada, para que um fetch pendurado
+// não consuma todo o orçamento de tempo de uma execução sem deixar margem
+// para persistir o que já foi decidido.
+const TIMEOUT_MS = 20_000;
+
 export const OPENAI_INPUT_USD_POR_MILHAO = 0.05;
 export const OPENAI_OUTPUT_USD_POR_MILHAO = 0.4;
 
@@ -27,6 +32,37 @@ export const CONSUMO_VAZIO: ConsumoOpenAI = {
   totalTokens: 0,
   custoUsd: 0,
 };
+
+/**
+ * Erro de chamada à OpenAI com mensagem sanitizada: nunca inclui o corpo
+ * bruto da resposta (num 401 ele traz trecho mascarado da chave) nem trecho
+ * da saída do modelo. `consumo` = tokens já cobrados quando a falha ocorre
+ * depois da geração (JSON inválido / fora do schema), para entrar no custo.
+ */
+export class FalhaOpenAI extends Error {
+  readonly consumo: ConsumoOpenAI;
+  readonly permanente: boolean;
+  constructor(mensagem: string, opcoes: { consumo?: ConsumoOpenAI; permanente?: boolean } = {}) {
+    super(mensagem);
+    this.name = "FalhaOpenAI";
+    this.consumo = opcoes.consumo ?? CONSUMO_VAZIO;
+    this.permanente = opcoes.permanente ?? false;
+  }
+}
+
+async function erroHttpOpenAI(resposta: Response): Promise<FalhaOpenAI> {
+  let detalhe = "";
+  try {
+    const corpo = (await resposta.json()) as { error?: { code?: unknown; type?: unknown } };
+    const partes = [corpo.error?.type, corpo.error?.code].filter((v): v is string => typeof v === "string" && /^[\w.-]{1,60}$/.test(v));
+    if (partes.length > 0) detalhe = ` (${partes.join("/")})`;
+  } catch {
+    // corpo não-JSON: ignorado de propósito
+  }
+  // 4xx (exceto 408/429) não adianta repetir.
+  const permanente = resposta.status >= 400 && resposta.status < 500 && resposta.status !== 408 && resposta.status !== 429;
+  return new FalhaOpenAI(`Falha ao consultar OpenAI (HTTP ${resposta.status})${detalhe}.`, { permanente });
+}
 
 export function calcularCustoOpenAI(inputTokens: number, outputTokens: number): ConsumoOpenAI {
   const custoInputUsd = (inputTokens / 1_000_000) * OPENAI_INPUT_USD_POR_MILHAO;
@@ -127,21 +163,21 @@ const simNaoIndefinido = z.enum(["SIM", "NAO", "INDEFINIDO"]);
 const interpretacaoSchema = z.object({
   reserva_confirmada: simNaoIndefinido,
   regime_alimentar_confirmado: simNaoIndefinido,
-  numero_confirmacao_hotel: z.string().nullable(),
+  numero_confirmacao_hotel: z.string().max(100).nullable(),
   confirmacoes_multiplas: z.array(
     z.object({
-      hospede: z.string(),
-      numero_confirmacao: z.string(),
+      hospede: z.string().max(300),
+      numero_confirmacao: z.string().max(100),
       acomodacao: z.number().int().min(1).nullable().optional(),
     })
   ),
   status_pagamento: z.enum(["PAGO", "PENDENTE", "PAGAMENTO_NO_CHECKIN", "NAO_INFORMADO", "OUTRO"]),
   correspondencia_reserva: z.enum(["CONFIRMADA", "PROVAVEL", "DIVERGENTE", "NAO_VERIFICAVEL"]),
-  divergencias: z.array(z.string()),
-  evidencias_confirmacao: z.array(z.string()),
+  divergencias: z.array(z.string().max(1000)).max(50),
+  evidencias_confirmacao: z.array(z.string().max(1000)).max(50),
   tipo_pendencia: z.enum(["NENHUMA", "OPERACIONAL", "PAGAMENTO", "DIVERGENCIA", "INFORMACAO_INCOMPLETA", "OUTRA"]),
-  pendencia: z.string().nullable(),
-  resumo_resposta: z.string(),
+  pendencia: z.string().max(2000).nullable(),
+  resumo_resposta: z.string().max(2000),
   confianca: z.coerce.number().min(0).max(1),
   acomodacoes: z
     .array(
@@ -150,7 +186,7 @@ const interpretacaoSchema = z.object({
         reserva_confirmada: simNaoIndefinido,
         regime_alimentar_confirmado: simNaoIndefinido,
         quartos_confirmados: z.number().int().min(0).nullable(),
-        numeros_confirmacao: z.array(z.string()),
+        numeros_confirmacao: z.array(z.string().max(100)).max(50),
       })
     )
     .default([]),
@@ -201,11 +237,11 @@ export async function interpretarRespostaIA(
         },
       },
     }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
   if (!resposta.ok) {
-    const corpoErro = await resposta.text();
-    throw new Error(`Falha ao consultar OpenAI (HTTP ${resposta.status}): ${corpoErro}`);
+    throw await erroHttpOpenAI(resposta);
   }
 
   const dados = (await resposta.json()) as {
@@ -213,13 +249,25 @@ export async function interpretarRespostaIA(
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
 
+  const consumo = calcularCustoOpenAI(dados.usage?.prompt_tokens ?? 0, dados.usage?.completion_tokens ?? 0);
   const conteudo = dados.choices?.[0]?.message?.content;
   if (!conteudo) {
-    throw new Error("Resposta da OpenAI sem conteúdo.");
+    throw new FalhaOpenAI("Resposta da OpenAI sem conteúdo.", { consumo });
   }
 
-  const analise = validarInterpretacao(JSON.parse(conteudo));
-  const consumo = calcularCustoOpenAI(dados.usage?.prompt_tokens ?? 0, dados.usage?.completion_tokens ?? 0);
+  let bruto: unknown;
+  try {
+    bruto = JSON.parse(conteudo);
+  } catch {
+    throw new FalhaOpenAI("Resposta da OpenAI não é JSON válido.", { consumo, permanente: true });
+  }
+  let analise: InterpretacaoResposta;
+  try {
+    analise = validarInterpretacao(bruto);
+  } catch (erro) {
+    // A mensagem de validarInterpretacao só cita o caminho do campo, nunca o valor.
+    throw new FalhaOpenAI(erro instanceof Error ? erro.message : "Resposta da OpenAI fora do schema de interpretação.", { consumo, permanente: true });
+  }
 
   return { analise, consumo };
 }
@@ -258,11 +306,11 @@ export async function traduzirTextoIA(texto: string): Promise<ResultadoTraducaoI
         { role: "user", content: texto },
       ],
     }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
   if (!resposta.ok) {
-    const corpoErro = await resposta.text();
-    throw new Error(`Falha ao consultar OpenAI (HTTP ${resposta.status}): ${corpoErro}`);
+    throw await erroHttpOpenAI(resposta);
   }
 
   const dados = (await resposta.json()) as {

@@ -54,3 +54,27 @@ export function analiseMensagemAutomatica(): InterpretacaoComMetadados {
     _consumo: CONSUMO_VAZIO,
   };
 }
+
+/**
+ * M15.1 — aviso automático do fornecedor (recebimento, chamado aberto,
+ * ausência) sem informação operacional: registrado para histórico, sem IA,
+ * sem efeito no status (a view ignora `aviso_automatico`) e sem notificação.
+ */
+export function analiseAvisoAutomatico(): InterpretacaoComMetadados {
+  return {
+    reserva_confirmada: "INDEFINIDO",
+    regime_alimentar_confirmado: "INDEFINIDO",
+    numero_confirmacao_hotel: null,
+    confirmacoes_multiplas: [],
+    status_pagamento: "NAO_INFORMADO",
+    correspondencia_reserva: "NAO_VERIFICAVEL",
+    divergencias: [],
+    evidencias_confirmacao: [],
+    tipo_pendencia: "NENHUMA",
+    pendencia: null,
+    resumo_resposta: "Aviso automático do fornecedor (recebimento/chamado/ausência), sem informação sobre a reserva.",
+    confianca: 0,
+    _metodoInterpretacao: "AUTOMATICA",
+    _consumo: CONSUMO_VAZIO,
+  };
+}

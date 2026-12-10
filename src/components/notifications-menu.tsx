@@ -13,11 +13,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-type NotificacaoTipo = "revisao_humana" | "erro_envio" | "sla_esgotado";
+type NotificacaoTipo = "revisao_humana" | "erro_envio" | "sla_esgotado" | "nova_comunicacao" | "falha_leitura";
 
 type Notificacao = {
   id: string;
   tipo: NotificacaoTipo;
+  reservation_id: string | null;
   mensagem: string;
   lida_em: string | null;
   created_at: string;
@@ -28,6 +29,8 @@ const ROTULO_TIPO: Record<NotificacaoTipo, string> = {
   revisao_humana: "Revisão humana",
   erro_envio: "Erro no envio",
   sla_esgotado: "Sem resposta após cobranças",
+  nova_comunicacao: "Nova comunicação após status manual",
+  falha_leitura: "Falha na leitura da caixa",
 };
 
 // Polling simples (intervalo fixo) em vez de realtime — suficiente para um
@@ -59,10 +62,16 @@ export function NotificationsMenu() {
     return () => clearInterval(intervalo);
   }, []);
 
-  async function marcarComoLida(id: string) {
-    await fetch(`/api/notificacoes/${id}`, { method: "PATCH" });
+  async function marcarComoLida(notificacao: Notificacao) {
+    await fetch(`/api/notificacoes/${notificacao.id}`, { method: "PATCH" });
     await carregar();
-    router.push("/dashboard");
+    // Notificação ligada a uma reserva abre o detalhe dela (M15.1); falha de
+    // leitura não tem reserva e leva ao dashboard.
+    router.push(
+      notificacao.reservation_id
+        ? `/dashboard?reserva=${encodeURIComponent(notificacao.reservation_id)}`
+        : "/dashboard"
+    );
   }
 
   return (
@@ -93,10 +102,10 @@ export function NotificationsMenu() {
               <DropdownMenuItem
                 key={notificacao.id}
                 className="flex-col items-start gap-0.5 whitespace-normal"
-                onClick={() => marcarComoLida(notificacao.id)}
+                onClick={() => marcarComoLida(notificacao)}
               >
                 <span className="text-xs font-medium text-muted-foreground">
-                  {ROTULO_TIPO[notificacao.tipo]}
+                  {ROTULO_TIPO[notificacao.tipo] ?? "Notificação"}
                   {notificacao.lida_em === null ? " · não lida" : ""}
                 </span>
                 <span>{notificacao.mensagem}</span>

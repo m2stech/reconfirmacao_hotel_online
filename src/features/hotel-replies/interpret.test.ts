@@ -34,7 +34,9 @@ describe("interpretarResposta (orquestração: automática -> regex -> IA, PRD �
 
     expect(interpretarRespostaIAMock).not.toHaveBeenCalled();
     expect(resultado.analise._metodoInterpretacao).toBe("AUTOMATICA");
-    expect(resultado.statusInterpretacao).toBe("REVISAR");
+    // M15.1: aviso automático não gera revisão nem efeito no status.
+    expect(resultado.classificacao.classe).toBe("aviso_automatico");
+    expect(resultado.statusInterpretacao).toBe("OK");
     vi.doUnmock("@/lib/openai/client");
   });
 

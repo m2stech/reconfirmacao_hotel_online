@@ -167,4 +167,17 @@ describe("buscarContatoHotel (Tavily, nunca chamada real em teste de unidade —
     await expect(buscarContatoHotel("Hotel Qualquer")).rejects.toThrow(/TAVILY_API_KEY/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  // Codex (achado médio): sem timeout, uma chamada pendurada à Tavily
+  // consumia todo o orçamento de tempo de uma execução.
+  it("aplica um timeout (AbortSignal) na chamada", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ results: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { buscarContatoHotel } = await import("./client");
+    await buscarContatoHotel("Hotel Qualquer");
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
 });

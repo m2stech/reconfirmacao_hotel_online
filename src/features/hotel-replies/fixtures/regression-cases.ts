@@ -50,11 +50,13 @@ function mensagemBase(
 
 export const CASOS_REGRESSAO: CasoRegressao[] = [
   {
+    // M15.1: out-of-office é aviso automático — sem IA, sem revisão humana e
+    // sem efeito no status (antes: REVISAR, que tirava a reserva da leitura).
     nome: "out-of-office nunca chega a interpretação de negócio",
     mensagem: mensagemBase({ assunto: "Automatic reply: Out of Office", corpoHtmlOuPreview: "<p>Estarei fora até o dia 20.</p>" }),
     reserva: RESERVA_PADRAO,
     requerIA: false,
-    esperado: { metodoInterpretacao: "AUTOMATICA", statusInterpretacao: "REVISAR", reservaConfirmada: "INDEFINIDO" },
+    esperado: { metodoInterpretacao: "AUTOMATICA", statusInterpretacao: "OK", reservaConfirmada: "INDEFINIDO" },
   },
   {
     nome: "resposta estruturada: reserva confirmada, pagamento pago, sem pendência -> OK",

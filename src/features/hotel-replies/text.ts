@@ -20,6 +20,19 @@ function unescapeHtml(valor: string): string {
 
 const TAGS_QUEBRA_LINHA = new Set(["br", "p", "div", "li", "tr"]);
 
+/**
+ * Corta o HTML no primeiro `<blockquote>` (Codex C2): clientes de e-mail
+ * envolvem o histórico citado nessa tag estruturalmente, sem depender de
+ * marcadores textuais ("Mensagem original", "On ... wrote:") — que podem
+ * faltar (ex. apps mobile/web do Outlook). Sem este corte, um localizador do
+ * próprio corpo citado (inclusive o nosso e-mail original) sobrevive como
+ * "texto novo" e pode virar evidência de correspondência indevida.
+ */
+function cortarEmBlockquote(html: string): string {
+  const indice = html.search(/<blockquote[\s>]/i);
+  return indice === -1 ? html : html.slice(0, indice);
+}
+
 function htmlParaTextoSimples(html: string): string {
   let resultado = "";
   let indice = 0;
@@ -85,7 +98,7 @@ function removerHistoricoCitado(texto: string): string {
 }
 
 export function htmlParaTexto(valor: string | null | undefined): string {
-  const limpo = unescapeHtml(limparTexto(valor));
+  const limpo = cortarEmBlockquote(unescapeHtml(limparTexto(valor)));
   const texto = htmlParaTextoSimples(limpo).replace(/\r/g, "");
   const linhas = texto
     .split("\n")

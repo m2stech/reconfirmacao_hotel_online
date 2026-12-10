@@ -58,7 +58,7 @@ export function AuditTable() {
   const [pagina, setPagina] = useState(1);
   const [totalPaginas, setTotalPaginas] = useState(1);
   const [total, setTotal] = useState(0);
-  const [reservaAbertaId, setReservaAbertaId] = useState<string | null>(null);
+  const [reservaAbertaId, setReservaAbertaId] = useState<string | null>(searchParams.get("reserva"));
 
   const [filtroHotel, setFiltroHotel] = useState(searchParams.get("hotel") ?? "");
   const [filtroAgencia, setFiltroAgencia] = useState(searchParams.get("agencia") ?? "");
@@ -91,6 +91,23 @@ export function AuditTable() {
     },
     [filtroStatus, filtroHotel, filtroAgencia, filtroLocalizador]
   );
+
+  useEffect(() => {
+    // Link de notificação (M15.1): `?reserva=<id>` abre o detalhe da reserva.
+    const reservaUrl = searchParams.get("reserva");
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sincroniza o diálogo aberto com a URL (link de notificação), não deriva estado de outro estado.
+    if (reservaUrl) setReservaAbertaId(reservaUrl);
+  }, [searchParams]);
+
+  function fecharDetalhe() {
+    setReservaAbertaId(null);
+    if (searchParams.get("reserva")) {
+      const parametros = new URLSearchParams(searchParams.toString());
+      parametros.delete("reserva");
+      const consulta = parametros.toString();
+      router.replace(consulta ? `/dashboard?${consulta}` : "/dashboard");
+    }
+  }
 
   useEffect(() => {
     const statusUrl = searchParams.get("status") ?? "todos";
@@ -253,7 +270,7 @@ export function AuditTable() {
       {reservaAbertaId ? (
         <ReservationDetailDialog
           reservationId={reservaAbertaId}
-          onClose={() => setReservaAbertaId(null)}
+          onClose={fecharDetalhe}
           onSaved={() => carregarPagina(pagina)}
         />
       ) : null}

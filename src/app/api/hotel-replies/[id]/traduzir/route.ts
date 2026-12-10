@@ -34,9 +34,8 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
     const { textoTraduzido } = await traduzirTextoIA(resposta.corpo_texto);
     return NextResponse.json({ ok: true, textoTraduzido });
   } catch (erro) {
-    return NextResponse.json(
-      { ok: false, erro: erro instanceof Error ? erro.message : "Falha ao traduzir." },
-      { status: 502 }
-    );
+    // Mensagem genérica ao consultor: nunca repassar detalhe do provedor.
+    console.error("Falha ao traduzir resposta", erro instanceof Error ? erro.name : "erro");
+    return NextResponse.json({ ok: false, erro: "Falha ao traduzir. Tente novamente mais tarde." }, { status: 502 });
   }
 }

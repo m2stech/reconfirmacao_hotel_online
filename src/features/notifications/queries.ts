@@ -30,18 +30,26 @@ export async function contarNaoLidas(supabase: TypedClient): Promise<number> {
   return count ?? 0;
 }
 
-export type NotificacaoComReserva = NotificacaoRow & { reservations: { localizador: string } | null };
+// Codex (achado médio): só os campos que o painel in-app (notifications-menu)
+// realmente exibe. Antes, `select("*", ...)` também devolvia metadados
+// internos do outbox de e-mail (M15.1) a qualquer consultor autenticado —
+// corpo_email/assunto_email (texto completo do e-mail de notificação),
+// destinatarios, email_rascunho_id (id do rascunho no Graph),
+// chave_idempotencia e email_ultimo_erro, nenhum deles com utilidade na UI.
+const COLUNAS_NOTIFICACAO_UI = "id, tipo, mensagem, lida_em, reservation_id, created_at" as const;
+export type NotificacaoParaUI = Pick<NotificacaoRow, "id" | "tipo" | "mensagem" | "lida_em" | "reservation_id" | "created_at">;
+export type NotificacaoComReserva = NotificacaoParaUI & { reservations: { localizador: string } | null };
 
 export async function listarRecentes(supabase: TypedClient, limite: number): Promise<NotificacaoComReserva[]> {
   const { data, error } = await supabase
     .schema("reconfirmacao")
     .from("notificacoes")
-    .select("*, reservations(localizador)")
+    .select(`${COLUNAS_NOTIFICACAO_UI}, reservations(localizador)`)
     .order("created_at", { ascending: false })
     .limit(limite);
 
   if (error) throw error;
-  return data ?? [];
+  return (data ?? []) as unknown as NotificacaoComReserva[];
 }
 
 export async function marcarComoLida(supabase: TypedClient, id: string): Promise<void> {

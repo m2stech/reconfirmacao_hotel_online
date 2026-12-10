@@ -9,6 +9,12 @@ type ResponderBody = {
   textoUsuario: string;
   assunto?: string;
   destinatario?: string;
+  /**
+   * M15.1 — "Aguardar nova resposta" (padrão: sim). Marcada, esta resposta
+   * é um novo pedido de manifestação: o status volta a AGUARDANDO até a
+   * próxima resposta. Desmarcada (agradecimento/encerramento), o status não muda.
+   */
+  solicitaResposta?: boolean;
 };
 
 /**
@@ -50,6 +56,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ ok: false, erro: "Reserva relacionada não encontrada." }, { status: 404 });
   }
 
+  const solicitaResposta = typeof body.solicitaResposta === "boolean" ? body.solicitaResposta : true;
   const destinatario = body.destinatario?.trim() || envioOriginal.destinatario;
   const assunto = body.assunto?.trim() || envioOriginal.assunto;
 
@@ -67,8 +74,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     textoUsuario: body.textoUsuario,
   });
 
+  // Codex A2 (revisão final): mesma restrição de send.ts — identificadores
+  // do Graph e demais evidência de envio/correlação só são gravados pelo
+  // service_role, nunca pelo client do consultor.
+  const supabaseServiceRole = createServiceRoleClient();
+
   if (!resultado.sucesso) {
-    const registro = await registrarEnvio(supabase, {
+    const registro = await registrarEnvio(supabaseServiceRole, {
       reservation_id: envioOriginal.reservation_id,
       tipo: "resposta_manual",
       status: "erro",
@@ -78,9 +90,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       idioma: envioOriginal.idioma,
       erro_detalhe: resultado.erro,
       created_by: user.id,
+      solicita_resposta: solicitaResposta,
     });
 
-    const supabaseServiceRole = createServiceRoleClient();
     await supabaseServiceRole.schema("reconfirmacao").from("audit_log").insert({
       actor_id: user.id,
       action: "email_send_failed",
@@ -92,7 +104,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ ok: false, erro: resultado.erro, emailSendId: registro.id }, { status: 502 });
   }
 
-  const registro = await registrarEnvio(supabase, {
+  const registro = await registrarEnvio(supabaseServiceRole, {
     reservation_id: envioOriginal.reservation_id,
     tipo: "resposta_manual",
     status: "enviado",
@@ -104,15 +116,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     graph_conversation_id: resultado.conversationId,
     internet_message_id: resultado.internetMessageId,
     created_by: user.id,
+    solicita_resposta: solicitaResposta,
   });
 
-  const supabaseServiceRole = createServiceRoleClient();
   await supabaseServiceRole.schema("reconfirmacao").from("audit_log").insert({
     actor_id: user.id,
     action: "email_send_succeeded",
     entity_type: "email_send",
     entity_id: registro.id,
-    metadata: { localizador: reserva.localizador, destinatario, tipo: "resposta_manual" },
+    metadata: { localizador: reserva.localizador, destinatario, tipo: "resposta_manual", solicita_resposta: solicitaResposta },
   });
 
   return NextResponse.json({ ok: true, emailSendId: registro.id });

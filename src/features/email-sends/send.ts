@@ -94,7 +94,17 @@ async function executarEnvioEregistrar(
     corpoHtmlComAssinatura: params.corpoHtml,
   });
 
-  const registro = await registrarEnvio(supabase, {
+  // Codex A2 (revisão final): identificadores do Graph e demais evidência
+  // de envio/correlação (`graph_message_id`, `graph_conversation_id`,
+  // `internet_message_id`, `sent_at_graph`) nunca são gravados pelo client
+  // do consultor — `email_sends` passa a aceitar essas colunas só de
+  // `service_role` (grants por coluna, ver migration), mesmo padrão já
+  // aplicado a `broker_sends`. O consultor continua disparando o envio
+  // normalmente pela rota; é o BACKEND, com a sessão já validada acima, que
+  // grava a evidência — nunca um REST/PostgREST direto como esse mesmo
+  // consultor poderia fazer antes.
+  const supabaseServiceRole = createServiceRoleClient();
+  const registro = await registrarEnvio(supabaseServiceRole, {
     reservation_id: params.reservationId,
     tipo: params.tipo,
     status: resultadoEnvio.sucesso ? "enviado" : "erro",
@@ -106,10 +116,10 @@ async function executarEnvioEregistrar(
     graph_message_id: resultadoEnvio.sucesso ? resultadoEnvio.graphMessageId : null,
     graph_conversation_id: resultadoEnvio.sucesso ? resultadoEnvio.conversationId : null,
     internet_message_id: resultadoEnvio.sucesso ? resultadoEnvio.internetMessageId : null,
+    sent_at_graph: resultadoEnvio.sucesso ? resultadoEnvio.sentDateTime : null,
     created_by: userId,
   });
 
-  const supabaseServiceRole = createServiceRoleClient();
   await supabaseServiceRole.schema("reconfirmacao").from("audit_log").insert({
     actor_id: userId,
     action: resultadoEnvio.sucesso ? "email_send_succeeded" : "email_send_failed",

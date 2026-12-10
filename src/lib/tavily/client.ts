@@ -7,6 +7,11 @@ import "server-only";
 
 const TAVILY_SEARCH_URL = "https://api.tavily.com/search";
 
+// Codex (achado médio): timeout por chamada — mesmo motivo do Graph/OpenAI
+// (client.ts/openai/client.ts): sem ele, uma chamada pendurada consome o
+// orçamento de tempo da execução sem deixar margem para persistir progresso.
+const TIMEOUT_MS = 20_000;
+
 const EMAIL_REGEX = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
 
 // E-mails genéricos de plataforma (não é "o e-mail de reservas do hotel") —
@@ -94,6 +99,7 @@ export async function buscarContatoHotel(nomeHotel: string): Promise<ResultadoBu
       include_answer: true,
       max_results: 5,
     }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
   if (!resposta.ok) {

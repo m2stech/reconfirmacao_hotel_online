@@ -30,6 +30,11 @@ function respostaBase(overrides: Partial<HotelReplyRow> = {}): HotelReplyRow {
     origem: null,
     broker_send_id: null,
     confirmacoes_acomodacoes: null,
+    email_send_correlacionado_id: null,
+    criterio_correspondencia: null,
+    gerada_automaticamente: false,
+    acomodacoes_da_mensagem: null,
+    processado_em: null,
     ...overrides,
   };
 }

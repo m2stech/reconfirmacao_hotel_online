@@ -79,9 +79,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     corpoHtmlComAssinatura: ultimoEnvio.corpo_html,
   });
 
+  // Codex A2: a gravação do envio ao broker (status/graph_*/internet_message_id
+  // — evidências que a leitura centralizada trata como correlação) é feita
+  // com service_role, nunca com o client do consultor. `authenticated` não
+  // tem mais INSERT em broker_sends (migration 20261210120600): sem isso,
+  // qualquer usuário autenticado podia inserir uma linha com status
+  // "enviado" e um conversationId/internetMessageId arbitrários, fabricando
+  // evidência de correlação para uma mensagem futura qualquer.
+  const supabaseServiceRole = createServiceRoleClient();
   let registro;
   try {
-    registro = await registrarEnvioBroker(supabase, {
+    registro = await registrarEnvioBroker(supabaseServiceRole, {
       reservation_id: id,
       broker_id: broker.id,
       destinatario: email,
@@ -92,13 +100,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       graph_message_id: resultadoEnvio.sucesso ? resultadoEnvio.graphMessageId : null,
       graph_conversation_id: resultadoEnvio.sucesso ? resultadoEnvio.conversationId : null,
       internet_message_id: resultadoEnvio.sucesso ? resultadoEnvio.internetMessageId : null,
+      sent_at_graph: resultadoEnvio.sucesso ? resultadoEnvio.sentDateTime : null,
       created_by: user.id,
     });
   } catch {
     return NextResponse.json({ ok: false, erro: "Falha ao registrar envio ao broker." }, { status: 500 });
   }
 
-  const supabaseServiceRole = createServiceRoleClient();
   await supabaseServiceRole.schema("reconfirmacao").from("audit_log").insert({
     actor_id: user.id,
     action: resultadoEnvio.sucesso ? "broker_send_succeeded" : "broker_send_failed",
