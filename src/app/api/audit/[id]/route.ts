@@ -53,6 +53,12 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     console.error("Falha ao buscar histórico de broker_sends para reserva", id, erroEnviosBroker);
   }
 
+  // M16 (PRD §7.5/RF04): sem isto, uma falha de consulta virava `[]` e o
+  // histórico completo do PDF ficava indistinguível de "nenhuma comunicação" —
+  // o client precisa saber que os dados estão incompletos para recusar a
+  // exportação em vez de gerar um PDF com histórico aparentemente vazio.
+  const comunicacoesIncompletas = Boolean(erroEnvios || erroEnviosBroker);
+
   // Qualquer e-mail (confirmado ou sugerido pelo Tavily) já dispara o envio
   // automático — ver migration 20261026140000. "Sem e-mail" significa
   // nenhuma linha *não obsoleta* em hotel_emails (M14 RF02 — obsoleto nunca
@@ -82,16 +88,28 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const acomodacoes = ((reserva.reservation_rooms ?? []) as { ordem: number }[]).sort((a, b) => a.ordem - b.ordem);
 
   // M15.1: indicador de comunicação recebida depois de um status manual.
+  // M16: também expõe o status calculado (`status`) — já consolidado pela
+  // view, nunca recalculado pelo exportador de PDF (PRD §5 "não realizar
+  // novas interpretações ou cálculos de status exclusivamente para a
+  // exportação").
   const { data: auditoria } = await supabase
     .schema("reconfirmacao")
     .from("audit_status")
-    .select("nova_comunicacao_apos_status_manual")
+    .select("nova_comunicacao_apos_status_manual, status")
     .eq("reservation_id", id)
     .maybeSingle();
+
+  // M16 RF09.2: identificação de quem exporta vem do perfil compartilhado
+  // (public.profiles), nunca de um novo endpoint client-side.
+  const { data: perfil } = await supabase.from("profiles").select("full_name, email").eq("id", user.id).single();
+  const usuarioResponsavel = perfil?.full_name ?? perfil?.email ?? user.email ?? "—";
 
   return NextResponse.json({
     ok: true,
     novaComunicacaoAposStatusManual: auditoria?.nova_comunicacao_apos_status_manual === true,
+    statusAtual: auditoria?.status ?? null,
+    usuarioResponsavel,
+    comunicacoesIncompletas,
     reserva: { ...reserva, reservation_rooms: acomodacoes },
     estadoAcomodacoes,
     envios: envios ?? [],
