@@ -6,6 +6,27 @@ Formato de cada entrada: data, título curto, o que mudou e por quê (não só o
 
 ---
 
+## 2026-12-10 — M15.1: esclarecimentos de A1/A4/A5 e replay final (commit `be5b918`)
+
+Resposta aos esclarecimentos pedidos antes do reenvio ao Codex (ver entrada abaixo para a correção original dos achados).
+
+**A1 (confirmação de integridade).** Revisão de código confirma que o fallback (FK em qualquer envio ao hotel, âncora real = envio ao broker) não afeta status nem histórico: a view `audit_status` só usa `hotel_replies.email_send_id` para o JOIN por `reservation_id` (filtra a reserva certa); toda leitura de `status`/`created_at` de envio que decide a âncora (`ancora`, `status_send`) vem de uma lateral independente sobre `email_sends`, nunca através de `hotel_replies.email_send_id`. A UI de auditoria não expõe esse FK diretamente. Nenhuma mudança de código necessária; achado já estava corrigido e seguro.
+
+**A4 (duas lacunas reais encontradas ao verificar).**
+1. `recuperar-respostas-ignoradas.manual.ts` só captura mensagens **ainda não registradas** — as duas respostas legadas aprovadas na migration `20261210120500` (`b26de27b`, `d671c9b6`) já existem em `hotel_replies` e seriam puladas em silêncio. Novo script dedicado `reinterpretar-legado-m151.manual.ts`: UPDATE na linha existente (nunca INSERT), mesmo pipeline de interpretação e reencadeamento cronológico da produção, mesmo orçamento de IA (compartilhado por `--lote` com o script de recuperação), idempotente (audit_log como guarda), conflitos cronológicos individuais no relatório.
+2. O arquivo de progresso do orçamento de 30 chamadas de IA era resolvido a partir do diretório do `--lista` — movê-lo ou rodar de outro `cwd` entre execuções do mesmo lote resetava o contador sem aviso. Corrigido: ancorado em `import.meta.dirname` (posição do script no repositório), chave única é o `--lote`. 2 testes novos provam a estabilidade entre `cwd`s distintos.
+3. Conflitos cronológicos (ponto fixo legado que não reflete a informação recuperada) só apareciam agregados em `metricas.conflitos`; o relatório final de `--executar` agora lista cada um individualmente (`internetMessageId`, `reservationId`, `conflitos[]`), persistido em arquivo.
+
+**A5 (procedimento de implantação).** Já implementado e testado, não só documentado: flag `LEITURA_BLOQUEADA` (lida por `executarLeituraProducao`, responde 503 "em manutenção" nas duas rotas) cobre a suspensão do botão/agendador antigo nos passos 2 e 12.2(1); `tomar_lease_leitura`/cursor/`inicio_processamento_automatico` cobrem a inicialização do passo 8; reconciliação e métricas (`leitura_execucoes`) cobrem o acompanhamento de 48h do passo 10. Procedimento completo (10 passos de implantação + 4 de rollback) documentado no plano de implementação, revisão 2, §12.
+
+**Performance de `audit_status` (medição real).** `EXPLAIN (ANALYZE, BUFFERS)` na view ATUAL de produção (só leitura, via Management API): 90 reservas, **Execution Time 8.3 ms**, Planning Time 21.3 ms, 100% cache hit (zero leitura de disco). A view nova adiciona 2 JOINs LATERAL sobre índices já existentes (`hotel_replies_email_send_id_idx`, `email_sends_reservation_id_idx`), mesmo padrão assintótico dos 5+ laterals já presentes na view atual — não introduz nenhum full scan novo. Não é possível medir a SQL exata da view nova sem aplicar primeiro as migrations estruturais (colunas/enums que ela referencia), o que não está autorizado agora; a medição final (plano §11.3, comparação "antes/depois") ocorre dentro da janela de implantação já autorizada para isso, não antes.
+
+**Replay final (somente leitura, `--pre-m151`, 2026-10-21 → agora, caixa real completa).** 2.513 mensagens, 51 páginas, listagem completa. 1.471 mensagens nossas, 102 já conhecidas (capturadas pelo sistema atual), 904 sem correspondência. **36 candidatas à recuperação histórica** (29 hotel + 7 broker — os 7 broker batem exatamente com os 7 do diagnóstico original); 2 avisos automáticos + 1 falha de entrega (sem custo de IA); 33 relevantes exigiriam IA (acima do orçamento de 30 por lote — confirma que a recuperação real precisará de pelo menos 2 lotes, consistente com o limite documentado). **Zero ambíguas, zero domínio não reconhecido, zero conflito forte×forte.** Conferência manual de todas as 36 candidatas: nenhuma associação incorreta — os dois casos de localizador repetido entre reservas diferentes (`JVJB7Z`, `377JQC`) são corretamente desambiguados por critério `conversa`/`cabecalho` (thread real), não pelo texto do código. Tempo: listagem 42,4 s + processamento 6,7 s para os 51 dias inteiros de histórico de uma vez (a produção processa só a janela incremental de 15 min por execução, já medida abaixo de 45 s nos testes automatizados).
+
+Commit definitivo para a revisão final do Codex: **`be5b918`**.
+
+---
+
 ## 2026-12-10 — M15.1: correção dos achados da auditoria independente Codex (commit `78261a9`)
 
 O Codex auditou de forma independente o commit `78261a9` (entrega inicial do M15.1, abaixo) e reproduziu 8 cenários de falha com parecer "REPROVADO PARA IMPLANTAÇÃO": 2 achados críticos (C1, C2), 6 altos (A1–A6) e 6 médios. Autorizada a implementação das correções na branch atual, sem reabrir PRD/arquitetura/escopo. Matriz de resolução completa (causa, arquivos, teste de regressão, commit) entregue separadamente ao usuário; resumo aqui.
