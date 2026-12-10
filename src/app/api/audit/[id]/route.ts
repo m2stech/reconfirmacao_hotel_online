@@ -26,19 +26,32 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ ok: false, erro: "Reserva não encontrada." }, { status: 404 });
   }
 
-  const { data: envios } = await supabase
+  const { data: envios, error: erroEnvios } = await supabase
     .schema("reconfirmacao")
     .from("email_sends")
-    .select("*, hotel_replies(*)")
+    // M15.1 (migration 20261210120100) adicionou email_send_correlacionado_id,
+    // uma segunda FK de hotel_replies para email_sends — sem o nome explícito
+    // da constraint, o embed fica ambíguo (PGRST201) e o PostgREST recusa a
+    // query inteira. O histórico da UI sempre foi pelo envio original
+    // (email_send_id), não pelo envio correlacionado (conceito novo do M15.1).
+    .select("*, hotel_replies!hotel_replies_email_send_id_fkey(*)")
     .eq("reservation_id", id)
     .order("created_at", { ascending: true });
 
-  const { data: enviosBroker } = await supabase
+  if (erroEnvios) {
+    console.error("Falha ao buscar histórico de email_sends para reserva", id, erroEnvios);
+  }
+
+  const { data: enviosBroker, error: erroEnviosBroker } = await supabase
     .schema("reconfirmacao")
     .from("broker_sends")
     .select("*, brokers(nome, email, pais)")
     .eq("reservation_id", id)
     .order("created_at", { ascending: true });
+
+  if (erroEnviosBroker) {
+    console.error("Falha ao buscar histórico de broker_sends para reserva", id, erroEnviosBroker);
+  }
 
   // Qualquer e-mail (confirmado ou sugerido pelo Tavily) já dispara o envio
   // automático — ver migration 20261026140000. "Sem e-mail" significa
