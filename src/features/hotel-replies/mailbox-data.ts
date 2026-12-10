@@ -11,7 +11,7 @@ import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "@/lib/supabase/types";
 import { lerTodasAsPaginas } from "@/lib/supabase/paginar";
-import { dominioDoEmail, extrairLocalizadoresExternos } from "@/lib/graph/correspondencia";
+import { extrairLocalizadoresExternos } from "@/lib/graph/correspondencia";
 import { carregarReservas } from "@/features/reservations/load";
 import type { EnvioIndexado, EnvioBrokerIndexado, ReservaComLocalizadorExterno } from "./correlation";
 import type { AcomodacaoParaIA } from "./acomodacoes";
@@ -49,6 +49,19 @@ export function dominiosInternosConfigurados(): string[] {
 
 type ReservaEmbutida = { localizador: string; data_checkin: string | null; data_checkout: string | null; localizador_externo: string | null };
 type BrokerEmbutido = { id: string; email: string | null; dominios_resposta: string[] | null };
+
+/**
+ * Domínios que autorizam a correlação por `localizador_externo` para um
+ * envio ao broker. Codex A2: só `brokers.dominios_resposta`, aprovado pelo
+ * administrador (migration 20261210120100/120400). NUNCA o domínio de
+ * `brokers.email` ou de `broker_sends.destinatario` — ambos editáveis por
+ * qualquer consultor ativo (upsertBroker/registrarEnvioBroker), o que
+ * permitiria ampliar quem pode "responder como broker" sem aprovação,
+ * fazendo o cadastro bypassar a lista explicitamente aprovada.
+ */
+export function dominiosAutorizadosDoBroker(broker: BrokerEmbutido | null): string[] {
+  return [...new Set((broker?.dominios_resposta ?? []).map((d) => d.toLowerCase()))];
+}
 
 function primeira<T>(valor: T | T[] | null | undefined): T | null {
   if (Array.isArray(valor)) return valor[0] ?? null;
@@ -148,11 +161,7 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
           dataCheckin: r.data_checkin,
           dataCheckout: r.data_checkout,
         });
-        const dominios = [
-          ...(broker?.dominios_resposta ?? []),
-          ...[dominioDoEmail(broker?.email), dominioDoEmail(b.destinatario)].filter((d): d is string => d !== null),
-        ].map((d) => d.toLowerCase());
-        const unicos = [...new Set(dominios)];
+        const unicos = dominiosAutorizadosDoBroker(broker);
         const reserva = reservaDe(b.reservation_id, r);
         reserva.datasEnviosSucesso.push(b.created_at);
         reserva.dominiosPorEnvioBroker.set(b.id, { brokerId: broker?.id ?? b.broker_id ?? null, dominios: unicos });

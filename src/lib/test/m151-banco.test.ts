@@ -278,6 +278,54 @@ describe("segurança (RF10)", () => {
     await db.query("insert into reconfirmacao.notificacoes (tipo, mensagem) values ('falha_leitura', 'x')");
   });
 
+  it("Codex A2: authenticated não grava broker_sends (evidência de correlação fabricável), mas continua lendo", async () => {
+    const { reservaId } = await criarReserva();
+    const brokerId = randomUUID();
+    await db.query("insert into reconfirmacao.brokers (id, nome, email) values ($1, $2, 'ops@broker-ficticio.invalid')", [brokerId, `Broker ${brokerId.slice(0, 6)}`]);
+    // Antes do M15.1, broker_sends não tinha papel em correlação e authenticated
+    // tinha INSERT irrestrito (migration 20261103130814). Hoje o critério
+    // localizador_externo usa status/graph_conversation_id/internet_message_id
+    // como evidência — um INSERT direto com esses campos fabricaria correlação
+    // para qualquer mensagem futura que o atacante escolhesse.
+    await esperarErro(
+      comoPapel(
+        db,
+        "authenticated",
+        (tx) =>
+          tx.query(
+            `insert into reconfirmacao.broker_sends
+               (reservation_id, broker_id, destinatario, assunto, corpo_html, status, graph_conversation_id, internet_message_id, created_by)
+             values ($1, $2, 'ops@broker-ficticio.invalid', 'x', 'x', 'enviado', 'conv-fabricada', '<fabricado@attacker.invalid>', $3)`,
+            [reservaId, brokerId, CONSULTOR]
+          ),
+        { sub: CONSULTOR, desfazer: true }
+      ),
+      /permission denied/
+    );
+
+    const envioReal = await db.query<{ id: string }>(
+      `insert into reconfirmacao.broker_sends (reservation_id, broker_id, destinatario, assunto, corpo_html, status, created_by)
+       values ($1, $2, 'ops@broker-ficticio.invalid', 'x', 'x', 'enviado', $3) returning id`,
+      [reservaId, brokerId, CONSULTOR]
+    );
+    await esperarErro(
+      comoPapel(
+        db,
+        "authenticated",
+        (tx) => tx.query("update reconfirmacao.broker_sends set internet_message_id = 'x' where id = $1", [envioReal.rows[0].id]),
+        { sub: CONSULTOR, desfazer: true }
+      ),
+      /permission denied/
+    );
+    const leitura = await comoPapel(
+      db,
+      "authenticated",
+      (tx) => tx.query("select id from reconfirmacao.broker_sends where reservation_id = $1", [reservaId]),
+      { sub: CONSULTOR, desfazer: true }
+    );
+    expect(leitura.rows).toHaveLength(1);
+  });
+
   it("tabelas administrativas da leitura: consultor não lê, admin lê", async () => {
     for (const t of ["leitura_falhas", "leitura_execucoes", "broker_dominios_sugeridos"]) {
       await db.query(
