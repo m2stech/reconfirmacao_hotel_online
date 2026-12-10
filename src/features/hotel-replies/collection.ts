@@ -157,7 +157,22 @@ type ResultadoCobrancaReserva =
   | "erro"
   | "suspensa_broker"
   | "pulada_contato_obsoleto"
-  | "pulada_contato_obsoleto_notificada";
+  | "pulada_contato_obsoleto_notificada"
+  | "pulada_ja_respondida";
+
+/**
+ * Codex A6: entre a seleção (início do lote) e o envio de UMA reserva, uma
+ * resposta do hotel pode ter chegado pela leitura centralizada (outra
+ * execução, concorrente) — cobrança não é âncora, mas enviá-la mesmo assim
+ * seria uma cobrança indevida sobre uma reserva já respondida. Revalida
+ * `status = AGUARDANDO_RESPOSTA` imediatamente antes do Graph (mesmo
+ * espírito da checagem de suspensão por broker, linha abaixo).
+ */
+async function reservaAindaAguardandoResposta(supabase: TypedClient, reservationId: string): Promise<boolean> {
+  const { data, error } = await supabase.schema("reconfirmacao").from("audit_status").select("status").eq("reservation_id", reservationId).maybeSingle();
+  if (error) throw error;
+  return data?.status === "AGUARDANDO_RESPOSTA";
+}
 
 async function cobrarUmaReserva(supabase: TypedClient, reserva: ReservaElegivelParaCobranca): Promise<ResultadoCobrancaReserva> {
   const proximaTentativa = reserva.tentativas + 1;
@@ -205,11 +220,15 @@ async function cobrarUmaReserva(supabase: TypedClient, reserva: ReservaElegivelP
   const novoAssunto = assuntoCobranca(reserva.assuntoOriginal, proximaTentativa, idioma);
   const novoTexto = textoCobranca(proximaTentativa, reserva.localizador, idioma, reserva);
 
-  // M14 RF01 §3.6: última verificação, imediatamente antes da chamada ao
-  // Graph, depois de todas as demais consultas/validações. Janela residual
-  // aceita: envio ao broker ainda em curso no Graph não é visível aqui.
+  // M14 RF01 §3.6 / Codex A6: últimas verificações, imediatamente antes da
+  // chamada ao Graph, depois de todas as demais consultas/validações.
+  // Janela residual aceita: envio ao broker ou resposta registrados entre
+  // esta leitura e o envio real não são visíveis aqui.
   if (await reservaTemEnvioBrokerBemSucedido(supabase, reserva.reservationId)) {
     return "suspensa_broker";
+  }
+  if (!(await reservaAindaAguardandoResposta(supabase, reserva.reservationId))) {
+    return "pulada_ja_respondida";
   }
 
   const resultado = await responderHotel({
@@ -277,6 +296,8 @@ export type ResumoCobranca = {
   /** Reservas sem cobrança por destinatário obsoleto (M14 RF02). */
   puladasPorContatoObsoleto: number;
   notificacoesContatoObsoleto: number;
+  /** Codex A6: resposta chegou entre a seleção e o envio — sem cobrança indevida. */
+  puladasPorRespostaRecente: number;
   erros: { reservationId: string; erro: string }[];
 };
 
@@ -300,6 +321,7 @@ export async function processarLoteDeCobranca(
     suspensasPorBroker: 0,
     puladasPorContatoObsoleto: 0,
     notificacoesContatoObsoleto: 0,
+    puladasPorRespostaRecente: 0,
     erros: [],
   };
 
@@ -319,6 +341,7 @@ export async function processarLoteDeCobranca(
         resumo.puladasPorContatoObsoleto += 1;
       }
       if (resultado === "pulada_contato_obsoleto_notificada") resumo.notificacoesContatoObsoleto += 1;
+      if (resultado === "pulada_ja_respondida") resumo.puladasPorRespostaRecente += 1;
     } catch (erro) {
       resumo.erros.push({ reservationId: reserva.reservationId, erro: descreverErro(erro) });
     }

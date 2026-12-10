@@ -24,8 +24,12 @@
 --    - colunas exibidas (last_hotel_reply_*, reserva_confirmada, regime) vêm
 --      da ÚLTIMA RESPOSTA RELEVANTE independentemente da âncora — um novo
 --      pedido nunca apaga confirmação/HCN já recebidos (PRD M15.1 §10.3);
---    - NAO_ENVIADO / EMAIL_NAO_ENCONTRADO / ERRO_NO_ENVIO continuam pelo
---      último envio de qualquer tipo (comportamento atual);
+--    - NAO_ENVIADO / EMAIL_NAO_ENCONTRADO / ERRO_NO_ENVIO: Codex A6 — uma
+--      COBRANÇA com erro não pode sobrepor uma confirmação já recebida (ex.
+--      reserva CONFIRMADA virando ERRO_NO_ENVIO só porque a cobrança
+--      automática seguinte falhou, mesmo com resposta_status presente).
+--      Passam a usar o último envio EXCLUINDO cobrança (`status_send`);
+--      `last_email_send_*` (exibição) continua pelo último de qualquer tipo;
 --    - estado acumulado por acomodação ordenado por recebimento
 --      (recebido_em, desempate created_at) — com o reencadeamento cronológico
 --      a resposta de recebimento mais recente sempre traz o estado completo;
@@ -118,9 +122,13 @@ SELECT r.id AS reservation_id,
     r.auditoria_atualizada_por,
     COALESCE(r.status_manual::text,
         CASE
-            WHEN last_send.id IS NULL AND algum_email.email IS NULL THEN 'EMAIL_NAO_ENCONTRADO'::text
-            WHEN last_send.id IS NULL THEN 'NAO_ENVIADO'::text
-            WHEN last_send.status = 'erro'::reconfirmacao.email_send_status THEN 'ERRO_NO_ENVIO'::text
+            WHEN status_send.id IS NULL AND algum_email.email IS NULL THEN 'EMAIL_NAO_ENCONTRADO'::text
+            WHEN status_send.id IS NULL THEN 'NAO_ENVIADO'::text
+            -- Codex A6: uma resposta relevante já recebida (resposta_status)
+            -- tem precedência sobre o erro do envio mais recente SEM
+            -- cobrança — uma cobrança automática com erro nunca apaga uma
+            -- confirmação já registrada.
+            WHEN resposta_status.id IS NULL AND status_send.status = 'erro'::reconfirmacao.email_send_status THEN 'ERRO_NO_ENVIO'::text
             WHEN resposta_status.id IS NULL THEN 'AGUARDANDO_RESPOSTA'::text
             WHEN resposta_status.reserva_confirmada IS TRUE AND resposta_status.regime_alimentar_confirmado IS TRUE THEN 'CONFIRMADA'::text
             WHEN resposta_status.reserva_confirmada IS FALSE AND resposta_status.pendencias IS NULL AND resposta_status.divergencias IS NULL THEN 'NAO_CONFIRMADA'::text
@@ -154,6 +162,17 @@ SELECT r.id AS reservation_id,
           WHERE es.reservation_id = r.id
           ORDER BY es.created_at DESC
          LIMIT 1) last_send ON true
+     -- Codex A6: igual a last_send, mas SEM cobrança — base da coluna
+     -- `status` (NAO_ENVIADO/ERRO_NO_ENVIO); last_send (qualquer tipo)
+     -- continua só para os campos de EXIBIÇÃO last_email_send_*.
+     LEFT JOIN LATERAL ( SELECT es.id,
+            es.status,
+            es.created_at
+           FROM reconfirmacao.email_sends es
+          WHERE es.reservation_id = r.id
+            AND es.tipo <> 'cobranca'::reconfirmacao.email_send_kind
+          ORDER BY es.created_at DESC
+         LIMIT 1) status_send ON true
      LEFT JOIN LATERAL ( SELECT es.id,
             es.created_at
            FROM reconfirmacao.email_sends es

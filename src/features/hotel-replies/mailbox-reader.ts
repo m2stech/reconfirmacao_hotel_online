@@ -24,7 +24,7 @@ import "server-only";
 //   leitura automática (ficam para a recuperação com lista aprovada).
 
 import type { MensagemGraph } from "@/lib/graph/correspondencia";
-import { dominioCompativel, dominioDoEmail } from "@/lib/graph/correspondencia";
+import { compararInstantes, dominioCompativel, dominioDoEmail } from "@/lib/graph/correspondencia";
 import { chaveDaMensagem, ordenarPorRecebimento } from "@/lib/graph/read-mail";
 import type { DadosReservaParaIA } from "@/lib/openai/client";
 import { FalhaOpenAI } from "@/lib/openai/client";
@@ -379,8 +379,8 @@ function rankCriterio(c: Candidata): number {
 function estadoAnteriorCronologico(contexto: ContextoReserva, recebidoEm: string): EstadoAcomodacao[] | null {
   if (!ehMultiacomodacaoParaIA(contexto.acomodacoes)) return null;
   const anteriores = contexto.respostas
-    .filter((r) => r.recebidoEm <= recebidoEm && r.confirmacoesAcomodacoes != null)
-    .sort((a, b) => a.recebidoEm.localeCompare(b.recebidoEm) || a.createdAt.localeCompare(b.createdAt));
+    .filter((r) => compararInstantes(r.recebidoEm, recebidoEm) <= 0 && r.confirmacoesAcomodacoes != null)
+    .sort((a, b) => compararInstantes(a.recebidoEm, b.recebidoEm) || compararInstantes(a.createdAt, b.createdAt));
   const base = anteriores[anteriores.length - 1];
   return base ? lerEstadoAcumulado(base.confirmacoesAcomodacoes, contexto.acomodacoes) : estadoInicial(contexto.acomodacoes);
 }
@@ -681,8 +681,8 @@ export async function processarMensagens(
       pendencias = r.estadoNovo.pendencia;
     } else if (classificacao.classe === "relevante") {
       const relevantes = contexto.respostas
-        .filter((r) => r.metodo !== "aviso_automatico" && r.recebidoEm > recebidoEm)
-        .sort((a, b) => b.recebidoEm.localeCompare(a.recebidoEm));
+        .filter((r) => r.metodo !== "aviso_automatico" && compararInstantes(r.recebidoEm, recebidoEm) > 0)
+        .sort((a, b) => compararInstantes(b.recebidoEm, a.recebidoEm));
       const maisRecente = relevantes[0];
       const numeros = resultado.analise.confirmacoes_multiplas.map((c) => c.numero_confirmacao).filter(Boolean);
       if (resultado.analise.numero_confirmacao_hotel) numeros.push(resultado.analise.numero_confirmacao_hotel);

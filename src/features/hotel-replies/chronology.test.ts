@@ -25,7 +25,7 @@ function contrib(itens: AcomodacaoInterpretada[]): ContribuicaoMensagem {
 }
 
 let seq = 0;
-function gravada(recebidoEm: string, c: ContribuicaoMensagem | null, estado: EstadoAcomodacao[] | null): RespostaGravada {
+function gravada(recebidoEm: string, c: ContribuicaoMensagem | null, estado: EstadoAcomodacao[] | null, metodo = "ia"): RespostaGravada {
   seq += 1;
   return {
     id: `r${seq}`,
@@ -36,6 +36,7 @@ function gravada(recebidoEm: string, c: ContribuicaoMensagem | null, estado: Est
     reservaConfirmada: null,
     regimeAlimentarConfirmado: null,
     pendencias: null,
+    metodo,
   };
 }
 
@@ -88,6 +89,28 @@ describe("reencadearEstados", () => {
     expect(r.atualizacoes).toEqual([]);
     expect(r.conflitos).toEqual([expect.objectContaining({ pontoFixoId: legado.id })]);
     expect(r.conflitos[0].motivo).toMatch(/HCN1/);
+  });
+
+  it("Codex A3: aviso automático (M15.1) entre uma recuperação e uma confirmação posterior é PULADO, não tratado como ponto fixo", () => {
+    const cAcom2 = contrib([item(2, "SIM", ["HCN2"])]);
+    const estadoComAcom2 = aplicarContribuicao(inicial(), cAcom2).estado;
+    // Aviso automático sem contribuição (null), mas NÃO é ponto fixo legado.
+    const aviso = gravada("2026-12-04T10:00:00Z", null, null, "aviso_automatico");
+    const confirmacaoPosterior = gravada("2026-12-06T10:00:00Z", cAcom2, estadoComAcom2);
+    const r = reencadearEstados({
+      respostas: [confirmacaoPosterior, aviso],
+      acomodacoes: ACOMODACOES,
+      recebidoEm: "2026-12-03T10:00:00Z",
+      contribuicao: contrib([item(1, "SIM", ["HCN1"])]),
+    });
+    // Sem conflito (o aviso não bloqueia) e a confirmação posterior É
+    // recalculada com a acomodação 1 recuperada incorporada.
+    expect(r.conflitos).toEqual([]);
+    expect(r.atualizacoes).toHaveLength(1);
+    expect(r.atualizacoes[0].id).toBe(confirmacaoPosterior.id);
+    const estado = r.atualizacoes[0].confirmacoes_acomodacoes;
+    expect(estado.find((e) => e.acomodacao === 1)?.situacao).toBe("CONFIRMADA");
+    expect(estado.find((e) => e.acomodacao === 2)?.situacao).toBe("CONFIRMADA");
   });
 
   it("parte do estado da resposta anterior mais recente (posição cronológica)", () => {

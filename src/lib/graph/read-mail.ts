@@ -7,9 +7,11 @@ import "server-only";
 // `features/hotel-replies/mailbox-reader.ts`.
 
 import { graphFetch, caixaAutorizada } from "./client";
+import { compararInstantes } from "./correspondencia";
 import type { MensagemGraph } from "./correspondencia";
 
 export {
+  compararInstantes,
   criterioDeCorrespondencia,
   criterioPorAssunto,
   mensagemEPosterior,
@@ -195,7 +197,7 @@ export function chaveDaMensagem(m: Pick<MensagemGraph, "internetMessageId" | "id
 
 export function ordenarPorRecebimento<T extends Pick<MensagemGraph, "receivedDateTime" | "internetMessageId" | "id">>(mensagens: readonly T[]): T[] {
   return [...mensagens].sort(
-    (a, b) => (a.receivedDateTime ?? "").localeCompare(b.receivedDateTime ?? "") || chaveDaMensagem(a).localeCompare(chaveDaMensagem(b))
+    (a, b) => compararInstantes(a.receivedDateTime ?? "", b.receivedDateTime ?? "") || chaveDaMensagem(a).localeCompare(chaveDaMensagem(b))
   );
 }
 

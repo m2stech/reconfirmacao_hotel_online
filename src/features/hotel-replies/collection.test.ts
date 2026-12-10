@@ -20,7 +20,9 @@ function reservaBase(overrides: Partial<ReservaElegivelParaCobranca> = {}): Rese
 
 type NotificacaoExistente = { reservation_id: string; mensagem: string };
 
-function montarSupabaseFake(options: { notificacoesExistentes?: NotificacaoExistente[]; ordem?: string[] } = {}) {
+function montarSupabaseFake(
+  options: { notificacoesExistentes?: NotificacaoExistente[]; ordem?: string[]; statusAuditPorReserva?: Record<string, string> } = {}
+) {
   const updates: Record<string, unknown>[] = [];
   return {
     fake: {
@@ -45,6 +47,22 @@ function montarSupabaseFake(options: { notificacoesExistentes?: NotificacaoExist
                 eq: () => cadeia,
                 in: () => cadeia,
                 ilike: () => resultado,
+              };
+              return cadeia;
+            }
+            // Codex A6: revalidação de status imediatamente antes do Graph.
+            // Default "AGUARDANDO_RESPOSTA" (não bloqueia os demais testes);
+            // `statusAuditPorReserva` simula uma resposta chegada no meio do lote.
+            if (tabela === "audit_status") {
+              let reservationId: string | undefined;
+              const cadeia = {
+                select: () => cadeia,
+                eq: (_coluna: string, valor: string) => {
+                  reservationId = valor;
+                  return cadeia;
+                },
+                maybeSingle: () =>
+                  Promise.resolve({ data: { status: options.statusAuditPorReserva?.[reservationId ?? ""] ?? "AGUARDANDO_RESPOSTA" }, error: null }),
               };
               return cadeia;
             }
@@ -444,6 +462,21 @@ describe("M14 RF02 — cobrança com destinatário obsoleto", () => {
 
     const resumo = await processarLoteDeCobranca(fake, { limiteReservas: 10 });
     expect(resumo.notificacoesContatoObsoleto).toBe(1);
+  });
+
+  it("Codex A6: resposta chegou entre a seleção e o envio (corrida com a leitura) — pula a cobrança, sem Graph", async () => {
+    const { responderHotelMock, registrarEnvioMock } = await montarAmbiente({
+      elegiveis: [reservaBase({ tentativas: 0 })],
+    });
+    const { processarLoteDeCobranca } = await import("./collection");
+    const { fake } = montarSupabaseFake({ statusAuditPorReserva: { "res-1": "CONFIRMADA" } });
+
+    const resumo = await processarLoteDeCobranca(fake, { limiteReservas: 10 });
+
+    expect(resumo.cobrancasEnviadas).toBe(0);
+    expect(resumo.puladasPorRespostaRecente).toBe(1);
+    expect(responderHotelMock).not.toHaveBeenCalled();
+    expect(registrarEnvioMock).not.toHaveBeenCalled();
   });
 });
 

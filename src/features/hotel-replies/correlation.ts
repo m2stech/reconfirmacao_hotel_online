@@ -20,6 +20,7 @@
 // da leitura (`@/lib/graph/correspondencia`).
 
 import {
+  compararInstantes,
   criterioDeCorrespondencia,
   dominioCompativel,
   dominioDoEmail,
@@ -229,7 +230,7 @@ export function candidatasPorLocalizadorExterno(
 
     const anteriores = reserva.enviosBroker
       .filter((e) => Number.isNaN(recebido) || Date.parse(e.dataEnvio) <= recebido)
-      .sort((a, b) => a.dataEnvio.localeCompare(b.dataEnvio));
+      .sort((a, b) => compararInstantes(a.dataEnvio, b.dataEnvio));
     const compativel = anteriores[anteriores.length - 1];
     if (!compativel) continue;
 

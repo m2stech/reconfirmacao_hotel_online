@@ -33,6 +33,7 @@ import {
   type EstadoAcomodacao,
 } from "./acomodacoes";
 import { simNaoParaBooleano } from "./mapping";
+import { compararInstantes } from "@/lib/graph/correspondencia";
 
 const PENDENCIA_ACOMODACOES_INCONSISTENTES = "IA retornou acomodações inconsistentes — revisar manualmente";
 const PENDENCIA_ACOMODACOES_DIVERGENTE = "Resposta pode não se referir a esta reserva — confirmações por acomodação não registradas";
@@ -185,6 +186,16 @@ export type RespostaGravada = {
   reservaConfirmada: boolean | null;
   regimeAlimentarConfirmado: boolean | null;
   pendencias: string | null;
+  /**
+   * Codex A3: um aviso automático (M15.1) grava `acomodacoesDaMensagem: null`
+   * porque não tem NADA a contribuir — não porque é um ponto fixo legado
+   * (pré-M15.1, que também grava null, mas porque o conceito não existia).
+   * Sem distinguir os dois casos pelo método, o reencadeamento tratava um
+   * aviso entre uma recuperação e uma confirmação posterior como uma parede
+   * que impedia a informação recuperada de alcançar a confirmação — mesmo o
+   * aviso não tendo NENHUMA informação própria para proteger.
+   */
+  metodo: string;
 };
 
 export type AtualizacaoReencadeada = {
@@ -212,7 +223,7 @@ export type ResultadoReencadeamento = {
 };
 
 function ordenar(respostas: readonly RespostaGravada[]): RespostaGravada[] {
-  return [...respostas].sort((a, b) => a.recebidoEm.localeCompare(b.recebidoEm) || a.createdAt.localeCompare(b.createdAt));
+  return [...respostas].sort((a, b) => compararInstantes(a.recebidoEm, b.recebidoEm) || compararInstantes(a.createdAt, b.createdAt));
 }
 
 function mesmoEstado(a: unknown, b: unknown): boolean {
@@ -232,8 +243,8 @@ export function reencadearEstados(params: {
   contribuicao: ContribuicaoMensagem;
 }): ResultadoReencadeamento & { estadoNovo: ResultadoAplicacao } {
   const ordenadas = ordenar(params.respostas);
-  const anteriores = ordenadas.filter((r) => r.recebidoEm <= params.recebidoEm);
-  const posteriores = ordenadas.filter((r) => r.recebidoEm > params.recebidoEm);
+  const anteriores = ordenadas.filter((r) => compararInstantes(r.recebidoEm, params.recebidoEm) <= 0);
+  const posteriores = ordenadas.filter((r) => compararInstantes(r.recebidoEm, params.recebidoEm) > 0);
 
   // Estado de partida: o gravado na resposta anterior mais recente que tenha
   // estado por acomodação (legado sem estado ⇒ estado inicial).
@@ -249,10 +260,17 @@ export function reencadearEstados(params: {
   let corrente = estadoNovo.estado;
   let mudouAlgo = !mesmoEstado(estadoNovo.estado, estadoAnterior);
   for (const posterior of posteriores) {
+    if (posterior.metodo === "aviso_automatico") {
+      // Sem nenhuma contribuição própria: passa por ele sem recalcular NEM
+      // tratar como parede — a recuperação precisa alcançar o próximo ponto
+      // real (contribuição do M15.1 ou ponto fixo legado) através dele.
+      continue;
+    }
     const contribuicao = lerContribuicao(posterior.acomodacoesDaMensagem);
     if (!contribuicao) {
-      // Ponto fixo: não recalculado; se a informação nova ainda não estava
-      // refletida no estado gravado nele, é conflito (relatório).
+      // Ponto fixo (legado, pré-M15.1): não recalculado; se a informação
+      // nova ainda não estava refletida no estado gravado nele, é conflito
+      // (relatório).
       if (mudouAlgo && posterior.confirmacoesAcomodacoes != null) {
         const gravado = lerEstadoAcumulado(posterior.confirmacoesAcomodacoes, params.acomodacoes);
         const naoRefletida = informacaoNaoRefletida(corrente, gravado);

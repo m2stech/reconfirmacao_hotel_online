@@ -724,11 +724,29 @@ describe("audit_status: âncora e resposta de status", () => {
     expect(s.nova_comunicacao_apos_status_manual).toBe(true);
   });
 
-  it("envio com erro continua ERRO_NO_ENVIO (último envio de qualquer tipo)", async () => {
+  it("envio ao hotel com erro continua ERRO_NO_ENVIO", async () => {
+    const { reservaId } = await criarReserva();
+    await criarEnvio(reservaId, { em: "2026-12-01T10:00:00Z", status: "erro" });
+    expect((await statusDa(reservaId)).status).toBe("ERRO_NO_ENVIO");
+  });
+
+  it("Codex A6: cobrança automática com erro NÃO sobrepõe o status — hotel foi alcançado com sucesso, cobrança é só um lembrete", async () => {
     const { reservaId } = await criarReserva();
     await criarEnvio(reservaId, { em: "2026-12-01T10:00:00Z" });
     await criarEnvio(reservaId, { tipo: "cobranca", status: "erro", em: "2026-12-02T10:00:00Z", criadoPor: null, assunto: "RE: x - cobrança 1/3" });
-    expect((await statusDa(reservaId)).status).toBe("ERRO_NO_ENVIO");
+    expect((await statusDa(reservaId)).status).toBe("AGUARDANDO_RESPOSTA");
+  });
+
+  it("Codex A6: cobrança com erro não sobrepõe uma confirmação JÁ recebida antes dela", async () => {
+    const { reservaId } = await criarReserva();
+    const inicial = await criarEnvio(reservaId, { em: "2026-12-01T10:00:00Z" });
+    const token = await tomarLease();
+    await registrar(token, { emailSendId: inicial, recebidoEm: "2026-12-01T12:00:00Z", confirmada: true, regime: true });
+    expect((await statusDa(reservaId)).status).toBe("CONFIRMADA");
+    await criarEnvio(reservaId, { tipo: "cobranca", status: "erro", em: "2026-12-05T10:00:00Z", criadoPor: null, assunto: "RE: x - cobrança 1/3" });
+    const s = await statusDa(reservaId);
+    expect(s.status).toBe("CONFIRMADA");
+    expect(s.reserva_confirmada).toBe(true);
   });
 });
 

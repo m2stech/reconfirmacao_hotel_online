@@ -188,6 +188,21 @@ export function dominioCompativel(dominioRemetente: string | null, autorizados: 
   });
 }
 
+/**
+ * Compara dois timestamps ISO pelo INSTANTE real (Codex A3): nunca como
+ * texto — "2026-12-05T10:00:00Z" e "2026-12-05T10:00:00.123+00:00" (Graph e
+ * Postgres podem devolver formatos diferentes para o mesmo instante, ou um
+ * levemente posterior) NÃO são comparáveis por string: "." (0x2E) ordena
+ * antes de "Z" (0x5A), então uma fração de segundo podia "parecer" anterior
+ * a um timestamp sem fração do mesmo segundo.
+ */
+export function compararInstantes(a: string, b: string): number {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isNaN(ta) || Number.isNaN(tb)) return a.localeCompare(b);
+  return ta - tb;
+}
+
 export function mensagemEPosterior(mensagem: MensagemGraph, envio: EnvioParaBuscaDeResposta): boolean {
   const recebido = mensagem.receivedDateTime ? Date.parse(mensagem.receivedDateTime) : NaN;
   const enviado = Date.parse(envio.dataEnvio);
