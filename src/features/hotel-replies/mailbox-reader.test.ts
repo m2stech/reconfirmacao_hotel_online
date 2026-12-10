@@ -446,6 +446,36 @@ describe("processarMensagens", () => {
     const r = await processarMensagens([msg({ id: "a1-sem", conversationId: "conv-a" })], new Set(), indice, { repositorio, destino, interpretar: interpretadorFake() }, opcoes());
     expect(r.decisoes[0].tipo).toBe("sem_envio_vigente");
   });
+
+  it("Codex A1 (revisão final): o PRIMEIRO envio bem-sucedido ao hotel acontece DEPOIS do recebimento da resposta do broker — continua ancorando pelo broker, nunca sem_envio_vigente", async () => {
+    const indice = indicePadrao();
+    const reservaC = indice.reservas.get("res-b")!;
+    // A reserva TEM um envio bem-sucedido ao hotel — mas só depois da
+    // resposta do broker ter chegado (ex.: consultor corrigiu o e-mail e
+    // reenviou depois). `envioVigente(enviosHotel, recebidoEm)` dá null
+    // para ESTA mensagem especificamente, mesmo com enviosHotel.length > 0
+    // — a versão anterior só preenchia `ultimoEnvioHotelQualquerStatus`
+    // quando enviosHotel.length === 0, perdendo esse caso.
+    reservaC.enviosHotel = [{ id: "res-b-corrigido", dataEnvio: "2026-12-05T08:00:00Z", tipo: "reenvio", createdBy: "u1" }];
+    reservaC.enviosBroker = [{ id: "bs-b1", dataEnvio: "2026-12-02T10:00:00Z", tipo: "broker", createdBy: "u2" }];
+    reservaC.ultimoEnvioHotelQualquerStatus = { id: "res-b-corrigido", dataEnvio: "2026-12-05T08:00:00Z", tipo: "reenvio", createdBy: "u1" };
+    const destino = criarDestinoSimulacao();
+    const repositorio = { carregarIndice: async () => indice, carregarIdsConhecidos: async () => new Set<string>(), carregarContexto: async (id: string) => contexto(id) };
+    const r = await processarMensagens(
+      // Recebida ANTES do envio ao hotel corrigido (2026-12-05).
+      [msg({ id: "a1-tardio", conversationId: "conv-broker-b", remetente: "ops@broker-ficticio.example", receivedDateTime: "2026-12-03T10:00:00Z" })],
+      new Set(),
+      indice,
+      { repositorio, destino, interpretar: interpretadorFake() },
+      opcoes()
+    );
+    expect(r.decisoes[0].tipo).toBe("registrada");
+    expect((r.decisoes[0] as { origem?: string }).origem).toBe("broker");
+    const chamada = destino.chamadas.find((c) => c.tipo === "resposta")!.dados as { resposta: { email_send_id: string; broker_send_id: string | null } };
+    // FK aponta para o envio ao hotel disponível (não decide origem/correlação).
+    expect(chamada.resposta.email_send_id).toBe("res-b-corrigido");
+    expect(chamada.resposta.broker_send_id).toBe("bs-b1");
+  });
 });
 
 describe("remetente interno (empresa)", () => {
@@ -528,7 +558,7 @@ describe("Codex C1 — listarEProcessarIntercalado (listagem + processamento int
           if (aoPagina) await aoPagina(pagina);
           todas.push(...pagina);
         }
-        return { mensagens: todas, completa: opts.completa ?? true };
+        return { mensagens: todas, completa: opts.completa ?? true, limiteCursorSeguro: null };
       },
     };
   }
@@ -571,12 +601,71 @@ describe("Codex C1 — listarEProcessarIntercalado (listagem + processamento int
         if (aoPagina) await aoPagina([msg({ id: "ok1", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:00:00Z" })]);
         throw new Error("Falha ao listar mensagens (HTTP 500)");
       },
-    };
+    } satisfies Pick<import("./mailbox-reader").FonteMensagens, "listar">;
     const r = await listarEProcessarIntercalado(fonteComErro, { desde: new Date("2026-12-01"), prazo: Date.now() + 60_000 }, new Set(), indicePadrao(), deps(destino), opcoes());
     expect(r.decisoes.map((d) => d.tipo)).toEqual(["registrada"]);
     expect(r.listagemCompleta).toBe(false);
     expect(r.interrompida).toBe(true);
     expect(r.ultimaDecidida?.chave).toBe("<ok1@hotel-ficticio.invalid>");
+  });
+
+  it("Codex C1 (revisão final): grupo de receivedDateTime empatado ainda ABERTO (listagem incompleta) — processa e grava tudo, mas NÃO avança o cursor para dentro do grupo incerto", async () => {
+    const { listarEProcessarIntercalado } = await import("./mailbox-reader");
+    const destino = criarDestinoSimulacao();
+    // 3 mensagens no MESMO instante (10:05): nenhuma delas é segura para o
+    // cursor avançar, porque a listagem não confirmou que não há mais
+    // irmãs numa página ainda não buscada (prazo esgotado no meio delas).
+    const paginas = [
+      [
+        msg({ id: "f1", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:00:00Z" }),
+        msg({ id: "f2", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:05:00Z" }),
+      ],
+      [msg({ id: "f3", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:05:00Z" })],
+    ];
+    const fonte = {
+      listar: async ({ aoPagina }: { aoPagina?: (p: readonly MensagemGraph[]) => Promise<void> }) => {
+        const todas: MensagemGraph[] = [];
+        for (const pagina of paginas) {
+          if (aoPagina) await aoPagina(pagina);
+          todas.push(...pagina);
+        }
+        // Prazo esgotou no meio do grupo 10:05: o único instante distinto
+        // ANTERIOR a ele (10:00) é o limite seguro — ver limiteAnteriorAoUltimoGrupo.
+        return { mensagens: todas, completa: false, limiteCursorSeguro: "2026-12-05T10:00:00Z" };
+      },
+    };
+    const r = await listarEProcessarIntercalado(fonte, { desde: new Date("2026-12-01"), prazo: Date.now() + 60_000 }, new Set(), indicePadrao(), deps(destino), opcoes());
+    // Todas as 3 mensagens foram PROCESSADAS e gravadas — nenhuma descartada.
+    expect(r.decisoes.map((d) => d.tipo)).toEqual(["registrada", "registrada", "registrada"]);
+    expect(r.listagemCompleta).toBe(false);
+    // O cursor só avança até f1 (10:00) — nunca para dentro do grupo 10:05,
+    // mesmo as mensagens desse grupo já estando decididas/gravadas nesta
+    // execução. A sobreposição de 60 min da próxima execução reencontra
+    // f2/f3 e as pula pelo dedup (já conhecidas), eventualmente confirmando
+    // o grupo e avançando o cursor.
+    expect(r.ultimaDecidida?.chave).toBe("<f1@hotel-ficticio.invalid>");
+  });
+
+  it("Codex C1 (revisão final): janela INTEIRA é um único instante empatado e incompleta — nenhum avanço de cursor, mas tudo processado", async () => {
+    const { listarEProcessarIntercalado } = await import("./mailbox-reader");
+    const destino = criarDestinoSimulacao();
+    const paginas = [
+      [msg({ id: "u1", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:05:00Z" })],
+      [msg({ id: "u2", conversationId: "conv-a", receivedDateTime: "2026-12-05T10:05:00Z" })],
+    ];
+    const fonte = {
+      listar: async ({ aoPagina }: { aoPagina?: (p: readonly MensagemGraph[]) => Promise<void> }) => {
+        const todas: MensagemGraph[] = [];
+        for (const pagina of paginas) {
+          if (aoPagina) await aoPagina(pagina);
+          todas.push(...pagina);
+        }
+        return { mensagens: todas, completa: false, limiteCursorSeguro: null };
+      },
+    };
+    const r = await listarEProcessarIntercalado(fonte, { desde: new Date("2026-12-01"), prazo: Date.now() + 60_000 }, new Set(), indicePadrao(), deps(destino), opcoes());
+    expect(r.decisoes.map((d) => d.tipo)).toEqual(["registrada", "registrada"]);
+    expect(r.ultimaDecidida).toBeNull();
   });
 });
 

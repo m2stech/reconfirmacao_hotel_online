@@ -208,7 +208,7 @@ describe("segurança (RF10)", () => {
     await esperarErro(db.query("insert into reconfirmacao.brokers (nome, dominios_resposta) values ('Formato', '{\"Expedia Group\"}')"), /check/i);
   });
 
-  it("authenticated não cria nem converte envio em cobrança", async () => {
+  it("authenticated não cria nem converte envio em cobrança (Codex A2, revisão final: grant de INSERT/UPDATE em email_sends revogado por completo — graph_message_id/graph_conversation_id/internet_message_id/sent_at_graph são evidência de envio e correlação, não podem ser fabricados por authenticated)", async () => {
     const { reservaId } = await criarReserva();
     await esperarErro(
       comoPapel(
@@ -221,26 +221,28 @@ describe("segurança (RF10)", () => {
           ),
         { sub: CONSULTOR, desfazer: true }
       ),
-      /row-level security/
+      /permission denied/
     );
     const envio = await criarEnvio(reservaId, { em: "2026-12-01T10:00:00Z" });
     await esperarErro(
       comoPapel(db, "authenticated", (tx) => tx.query("update reconfirmacao.email_sends set tipo = 'cobranca' where id = $1", [envio]), { sub: CONSULTOR, desfazer: true }),
-      /row-level security/
+      /permission denied/
     );
   });
 
-  it("authenticated não consegue alterar NENHUMA coluna de um envio que já é cobrança (revisão RLS item 1: a `using` também exclui tipo='cobranca')", async () => {
+  it("authenticated não consegue alterar NENHUMA coluna de um envio (Codex A2, revisão final: grant de UPDATE revogado — falha antes mesmo da RLS avaliar a linha, não só 0 linhas afetadas)", async () => {
     const { reservaId } = await criarReserva();
     const envio = await criarEnvio(reservaId, { tipo: "cobranca", em: "2026-12-01T10:00:00Z", criadoPor: null, assunto: "RE: x - cobrança 1/3" });
-    // A `using` agora também exclui tipo='cobranca': a linha não entra nem na
-    // seleção do UPDATE, então authenticated não consegue tocá-la de forma
-    // alguma — nem convertê-la (escapar da cobrança, que viraria âncora
-    // indevidamente) nem mudar outra coluna qualquer. Sem violação de
-    // `with check` para reportar, o resultado é 0 linhas afetadas (não erro).
+    // Antes da revisão final, a falta de grant ainda deixava a `using` da RLS
+    // decidir (0 linhas afetadas, sem erro). Agora o grant de UPDATE em
+    // email_sends foi revogado de authenticated por completo: a verificação de
+    // permissão do Postgres ocorre ANTES da RLS, então toda tentativa de
+    // UPDATE falha com erro, não com 0 linhas afetadas silenciosas.
     for (const sql of ["update reconfirmacao.email_sends set tipo = 'reenvio' where id = $1", "update reconfirmacao.email_sends set assunto = 'outro assunto' where id = $1"]) {
-      const r = await comoPapel(db, "authenticated", (tx) => tx.query(sql, [envio]), { sub: CONSULTOR, desfazer: true });
-      expect(r.affectedRows ?? 0).toBe(0);
+      await esperarErro(
+        comoPapel(db, "authenticated", (tx) => tx.query(sql, [envio]), { sub: CONSULTOR, desfazer: true }),
+        /permission denied/
+      );
     }
     const atual = await db.query<{ tipo: string; assunto: string }>("select tipo, assunto from reconfirmacao.email_sends where id = $1", [envio]);
     expect(atual.rows[0]).toEqual({ tipo: "cobranca", assunto: "RE: x - cobrança 1/3" });
@@ -365,6 +367,42 @@ describe("gravação só pela leitura centralizada (D-c) e integridade", () => {
       , { desfazer: true }),
       /leitura centralizada/
     );
+  });
+
+  it("Codex A5 (revisão final): a escrita do leitor ANTIGO (INSERT direto via service_role, sem RPC, sem a GUC da leitura) falha mesmo que o código pré-M15.1 seja executado contra o schema migrado", async () => {
+    // Antes do M15.1, `persistirInterpretacao`/`registrarResposta` (src/features/
+    // hotel-replies/persist.ts, queries.ts — ver commits anteriores a 78261a9)
+    // faziam exatamente isto: um INSERT direto em hotel_replies, com a
+    // service_role, sem passar por nenhuma RPC e sem jamais ter ouvido falar da
+    // GUC `reconfirmacao.gravacao_leitura`. O achado A5 do Codex apontava que a
+    // flag `LEITURA_BLOQUEADA` só é lida pelo código NOVO — nunca presumir que o
+    // binário antigo (promovido de volta por um rollback do Vercel, por
+    // exemplo) a respeitaria. Por isso o bloqueio real não depende de nenhuma
+    // flag de aplicação: é este trigger (`hotel_replies_exigir_gravacao_pela_
+    // leitura`), que roda no banco e rejeita QUALQUER INSERT sem a GUC ligada
+    // na mesma transação — independente de qual versão do código Next.js (ou
+    // de qual variável de ambiente) estiver em execução no momento.
+    const { reservaId } = await criarReserva();
+    const envio = await criarEnvio(reservaId, { em: "2026-12-01T10:00:00Z" });
+    await esperarErro(
+      comoPapel(
+        db,
+        "service_role",
+        (tx) =>
+          tx.query(
+            `insert into reconfirmacao.hotel_replies
+               (email_send_id, internet_message_id, recebido_em, remetente_email, assunto, corpo_texto, metodo_interpretacao)
+             values ($1, '<leitor-antigo@hotel-ficticio.invalid>', now(), 'reservas@hotel-ficticio.invalid', 'Re: reconfirmação', 'x', 'regex')`,
+            [envio]
+          ),
+        { desfazer: true }
+      ),
+      /leitura centralizada/
+    );
+    const r = await db.query<{ c: number }>(
+      "select count(*)::int c from reconfirmacao.hotel_replies where internet_message_id = '<leitor-antigo@hotel-ficticio.invalid>'"
+    );
+    expect(r.rows[0].c).toBe(0);
   });
 
   it("resposta com envio correlacionado de outra reserva é recusada", async () => {

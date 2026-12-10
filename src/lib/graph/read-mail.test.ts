@@ -208,8 +208,10 @@ describe("listagem centralizada + regras de correspondência", () => {
   });
 
   it("Codex C1: aoPagina recebe o processamento intercalado com a listagem (não espera todas as páginas)", async () => {
-    // Só a mensagem na BORDA de cada página (timestamp máximo da página) é
-    // retida para possível empate com a próxima — o resto flui de imediato.
+    // Codex C1 (revisão final): TODA página chega a aoPagina imediatamente,
+    // na hora — reter qualquer parte dela esperando a próxima foi a causa
+    // raiz da paginação sem progresso sob empate (ver teste da reprodução
+    // exata abaixo). A cautela de desempate vira só `limiteCursorSeguro`.
     const paginas = [
       [
         mensagemBruta({ id: "a", internetMessageId: "<a@x.test>", receivedDateTime: "2026-10-02T10:00:00Z" }),
@@ -230,8 +232,9 @@ describe("listagem centralizada + regras de correspondência", () => {
         recebidas.push(pagina.map((m) => m.id));
       },
     });
-    expect(recebidas).toEqual([["a"], ["b", "c"], ["d", "e"]]);
+    expect(recebidas).toEqual([["a", "b"], ["c", "d"], ["e"]]);
     expect(r.mensagens.map((m) => m.id)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(r.limiteCursorSeguro).toBeNull(); // completa: true → nada a limitar.
   });
 
   it("Codex C1: mesmo com o prazo esgotado DURANTE a listagem, as páginas já buscadas chegam a aoPagina (nunca zero processado)", async () => {
@@ -259,10 +262,14 @@ describe("listagem centralizada + regras de correspondência", () => {
     expect(r.completa).toBe(false);
   });
 
-  it("Codex C1: mensagens com o MESMO receivedDateTime na borda de duas páginas não são divididas — ficam na mesma entrega a aoPagina", async () => {
+  it("Codex C1 (revisão final): mensagens com o MESMO receivedDateTime na borda de duas páginas chegam cada uma na sua própria página — nunca ficam represadas esperando a próxima", async () => {
     // A 1ª página do Graph termina com 2 mensagens no mesmo instante; a 2ª
     // página começa com uma 3ª mensagem do MESMO instante (Graph as separou
-    // entre páginas). As 3 precisam chegar juntas, nunca a 3ª isolada.
+    // entre páginas). Antes da revisão, as 3 só chegavam juntas na PRÓXIMA
+    // entrega — o que degenerava para "nunca entrega nada" quando o empate
+    // persistia por várias páginas (ver teste de reprodução abaixo). Agora
+    // cada página é entregue como chegou; a continuidade entre execuções
+    // fica a cargo de `limiteCursorSeguro` + sobreposição + dedup.
     const paginas = [
       [
         mensagemBruta({ id: "t0", internetMessageId: "<t0@x.test>", receivedDateTime: "2026-10-02T10:00:00Z" }),
@@ -275,16 +282,74 @@ describe("listagem centralizada + regras de correspondência", () => {
     vi.stubGlobal("fetch", mockGraphFetchPaginado(paginas));
     const { listarMensagensDesde } = await import("./read-mail");
     const recebidas: string[][] = [];
-    await listarMensagensDesde({
+    const r = await listarMensagensDesde({
       desde: new Date("2026-10-01T00:00:00Z"),
       aoPagina: async (pagina) => {
         recebidas.push([...pagina.map((m) => m.id)]);
       },
     });
-    // t1/t2/t3 estão todos no mesmo instante (10:05): o corte conservador
-    // os mantém juntos até a página final (t4, instante diferente) resolver
-    // o empate — nunca divide um grupo empatado entre duas entregas.
-    expect(recebidas).toEqual([["t0"], ["t1", "t2", "t3", "t4"]]);
+    expect(recebidas).toEqual([["t0", "t1", "t2"], ["t3"], ["t4"]]);
+    expect(r.limiteCursorSeguro).toBeNull(); // completa: true → nada a limitar.
+  });
+
+  it("Codex C1 (reprodução exata): páginas INTEIRAMENTE no MESMO instante, 16s cada, prazo de 45s — cada uma é processada DENTRO da execução, nunca só no final", async () => {
+    // Reprodução literal do cenário da revisão final do Codex: cada página
+    // (50 mensagens) leva 16s para a Graph responder, e TODAS compartilham o
+    // MESMO receivedDateTime (ex.: importação em lote do hotel/broker). Com
+    // 4 páginas de 16s, o prazo de 45s vence DURANTE a 3ª requisição (32s já
+    // passados, 48s ao final dela) — exatamente o ponto em que o bug antigo
+    // se manifestava: nada chegava a `aoPagina` até a listagem terminar OU o
+    // prazo vencer, então a entrega tardia (passado o prazo) não processava
+    // nada, e a tentativa seguinte recomeçava do zero na mesma página.
+    const MESMO_INSTANTE = "2026-10-02T10:00:00Z";
+    const pagina = (prefixo: string) => Array.from({ length: 3 }, (_, i) => mensagemBruta({ id: `${prefixo}${i}`, internetMessageId: `<${prefixo}${i}@x.test>`, receivedDateTime: MESMO_INSTANTE }));
+    const paginas = [pagina("p1-"), pagina("p2-"), pagina("p3-"), pagina("p4-")];
+
+    const inicio = Date.now();
+    let agoraSimulado = inicio;
+    const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => agoraSimulado);
+    // A LATÊNCIA é da requisição Graph em si (16s por página), não do
+    // processamento — o relógio avança dentro do mock de fetch, simulando a
+    // resposta demorada da API real.
+    const mockFetchBase = mockGraphFetchPaginado(paginas);
+    const mockFetch = vi.fn(async (...args: Parameters<typeof fetch>) => {
+      const resposta = await mockFetchBase(...args);
+      if (String(args[0]).includes("/messages")) agoraSimulado += 16_000;
+      return resposta;
+    });
+    vi.stubGlobal("fetch", mockFetch);
+    const { listarMensagensDesde } = await import("./read-mail");
+
+    const PRAZO_MS = 45_000;
+    const entregasNoInstante: number[] = [];
+    const r = await listarMensagensDesde({
+      desde: new Date("2026-10-01T00:00:00Z"),
+      prazo: inicio + PRAZO_MS,
+      aoPagina: async () => {
+        // A página chega e é "processada/gravada" imediatamente, ainda
+        // DENTRO da listagem — registramos o instante simulado em que cada
+        // entrega aconteceu, para provar que NÃO esperaram o fim.
+        entregasNoInstante.push(agoraSimulado - inicio);
+      },
+    });
+    dateNowSpy.mockRestore();
+
+    // Progresso incremental real: a 1ª página (dentro do prazo) chegou bem
+    // antes da listagem terminar — nunca numa única entrega no final (48s+,
+    // já fora do prazo, que era o comportamento do bug).
+    expect(entregasNoInstante).toEqual([16_000, 32_000, 48_000]);
+    expect(entregasNoInstante[0]).toBeLessThan(PRAZO_MS);
+    // A 4ª página nunca chegou a ser buscada: a checagem de prazo ANTES da
+    // próxima requisição interrompe a listagem, preservando as 3 já
+    // entregues e processadas (nunca descartadas).
+    expect(r.completa).toBe(false);
+    expect(r.mensagens.map((m) => m.id)).toEqual([...pagina("p1-"), ...pagina("p2-"), ...pagina("p3-")].map((m) => m.id));
+    // Todas as mensagens entregues são do MESMO instante (nenhum instante
+    // anterior distinto foi visto): nenhum avanço de cursor é seguro ainda
+    // — mas isso não impediu o PROCESSAMENTO das 3 páginas. A próxima
+    // execução, com a mesma janela (sobreposição), reencontra o resto do
+    // grupo via o Graph e pula o que já foi decidido (dedup por id).
+    expect(r.limiteCursorSeguro).toBeNull();
   });
 
   it("Codex C1: erro numa página não descarta o que já foi entregue a aoPagina nas páginas anteriores", async () => {
@@ -404,5 +469,29 @@ describe("listagem centralizada + regras de correspondência", () => {
       const [mensagem] = await buscarMensagensDaConversa(envioBase(), new Set());
       expect(mensagem.criterioCorrespondencia).toBe("assunto");
     });
+  });
+});
+
+describe("limiteAnteriorAoUltimoGrupo (Codex C1 — limite seguro de avanço do cursor)", () => {
+  const msg = (receivedDateTime: string) => ({ receivedDateTime });
+
+  it("lista vazia → null", async () => {
+    const { limiteAnteriorAoUltimoGrupo } = await import("./read-mail");
+    expect(limiteAnteriorAoUltimoGrupo([])).toBeNull();
+  });
+
+  it("todas as mensagens no MESMO instante → null (nenhum instante anterior distinto)", async () => {
+    const { limiteAnteriorAoUltimoGrupo } = await import("./read-mail");
+    expect(limiteAnteriorAoUltimoGrupo([msg("t1"), msg("t1"), msg("t1")])).toBeNull();
+  });
+
+  it("instantes todos distintos → o penúltimo", async () => {
+    const { limiteAnteriorAoUltimoGrupo } = await import("./read-mail");
+    expect(limiteAnteriorAoUltimoGrupo([msg("t1"), msg("t2"), msg("t3")])).toBe("t2");
+  });
+
+  it("grupo final empatado (várias mensagens) → o instante distinto antes do grupo, não a penúltima mensagem", async () => {
+    const { limiteAnteriorAoUltimoGrupo } = await import("./read-mail");
+    expect(limiteAnteriorAoUltimoGrupo([msg("t1"), msg("t2"), msg("t2"), msg("t2")])).toBe("t1");
   });
 });

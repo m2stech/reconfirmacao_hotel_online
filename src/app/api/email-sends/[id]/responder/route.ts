@@ -74,8 +74,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     textoUsuario: body.textoUsuario,
   });
 
+  // Codex A2 (revisão final): mesma restrição de send.ts — identificadores
+  // do Graph e demais evidência de envio/correlação só são gravados pelo
+  // service_role, nunca pelo client do consultor.
+  const supabaseServiceRole = createServiceRoleClient();
+
   if (!resultado.sucesso) {
-    const registro = await registrarEnvio(supabase, {
+    const registro = await registrarEnvio(supabaseServiceRole, {
       reservation_id: envioOriginal.reservation_id,
       tipo: "resposta_manual",
       status: "erro",
@@ -88,7 +93,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       solicita_resposta: solicitaResposta,
     });
 
-    const supabaseServiceRole = createServiceRoleClient();
     await supabaseServiceRole.schema("reconfirmacao").from("audit_log").insert({
       actor_id: user.id,
       action: "email_send_failed",
@@ -100,7 +104,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ ok: false, erro: resultado.erro, emailSendId: registro.id }, { status: 502 });
   }
 
-  const registro = await registrarEnvio(supabase, {
+  const registro = await registrarEnvio(supabaseServiceRole, {
     reservation_id: envioOriginal.reservation_id,
     tipo: "resposta_manual",
     status: "enviado",
@@ -115,7 +119,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     solicita_resposta: solicitaResposta,
   });
 
-  const supabaseServiceRole = createServiceRoleClient();
   await supabaseServiceRole.schema("reconfirmacao").from("audit_log").insert({
     actor_id: user.id,
     action: "email_send_succeeded",

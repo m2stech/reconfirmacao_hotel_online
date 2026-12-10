@@ -7,6 +7,20 @@ import "server-only";
 // "isolamento do modo produção" em `mailbox-reader.test.ts` garante que só
 // as duas rotas o importam).
 //
+// Codex A5 (revisão final): LEITURA_BLOQUEADA só é lida por ESTE código —
+// nunca presuma que o binário antigo (pré-M15.1, promovido de volta por um
+// rollback do Vercel) a respeita, porque ele nunca ouviu falar dela. O
+// bloqueio que REALMENTE independe de versão de código é o trigger
+// `hotel_replies_exigir_gravacao_pela_leitura`/`respostas_ambiguas_exigir_
+// gravacao_pela_leitura` (migration 20261210120100): todo INSERT direto
+// (inclusive service_role, inclusive do leitor antigo, que nunca liga a GUC
+// `reconfirmacao.gravacao_leitura`) é recusado pelo PRÓPRIO BANCO, qualquer
+// que seja o código em execução. A flag abaixo é só uma conveniência para
+// pausar o código NOVO sem precisar de outro deploy; o procedimento
+// operacional completo (docs/CHANGELOG.md, entrada "A5") não depende dela
+// para o código antigo — depende do trigger (escrita) e da pausa externa do
+// agendador/cron (desperdício de chamadas ao Graph, não corrupção de dados).
+//
 // Sequência (plano §4):
 // 1. LEITURA_BLOQUEADA → não lê (rollback/manutenção: 503 na rota);
 // 2. lease com token (90 s, renovado); ocupado → "em andamento" (409);

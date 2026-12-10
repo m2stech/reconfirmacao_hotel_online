@@ -25,7 +25,7 @@ import "server-only";
 
 import type { MensagemGraph } from "@/lib/graph/correspondencia";
 import { compararInstantes, dominioCompativel, dominioDoEmail } from "@/lib/graph/correspondencia";
-import { chaveDaMensagem, ordenarPorRecebimento } from "@/lib/graph/read-mail";
+import { chaveDaMensagem, ErroListagemParcial, ordenarPorRecebimento } from "@/lib/graph/read-mail";
 import type { DadosReservaParaIA } from "@/lib/openai/client";
 import { FalhaOpenAI } from "@/lib/openai/client";
 import { escapeHtml } from "@/lib/graph/email-template";
@@ -115,7 +115,7 @@ export interface FonteMensagens {
     prazo: number;
     /** Codex C1: entrega cada página assim que chega, para processar intercalado com a listagem. */
     aoPagina?: (pagina: readonly MensagemGraph[]) => Promise<void>;
-  }): Promise<{ mensagens: MensagemGraph[]; completa: boolean }>;
+  }): Promise<{ mensagens: MensagemGraph[]; completa: boolean; limiteCursorSeguro: string | null }>;
   /** Uma mensagem pelo id imutável (reprocessamento de falha reaberta); null = não existe mais. */
   buscarPorId?(id: string): Promise<MensagemGraph | null>;
 }
@@ -573,12 +573,17 @@ export async function processarMensagens(
     if (!contexto) return { ...comReserva, tipo: "sem_correspondencia", motivo: "reserva sem contexto" };
     const { origem, brokerSendId } = determinarOrigem(resolucao.correspondencias, mensagem.remetente, contexto.contatosParaOrigem);
 
+    // Codex A1 (revisão final): `envioVigente` já considera a SITUAÇÃO da
+    // reserva NO INSTANTE do recebimento (`created_at`/`sent_at_graph` <=
+    // `recebidoEm`) — por isso `vigenteHotel` dá null tanto quando NUNCA
+    // houve envio bem-sucedido ao hotel quanto quando o primeiro sucesso ao
+    // hotel aconteceu DEPOIS desta mensagem (ex.: o consultor só corrigiu o
+    // e-mail e reenviou depois de o broker já ter respondido). Em ambos os
+    // casos, a origem BROKER (`origem === "broker"`) é preservada como
+    // âncora de correlação/histórico, e `ultimoEnvioHotelQualquerStatus`
+    // (sempre disponível para reservas com envio ao broker, independente de
+    // quando o hotel teve sucesso) só preenche a FK obrigatória.
     const vigenteHotel = envioVigente(reserva.enviosHotel, recebidoEm);
-    // Codex A1: sem envio bem-sucedido ao HOTEL, mas a resposta se
-    // correlacionou com um envio ao BROKER (origem="broker") — usa esse
-    // envio ao broker como âncora em vez de descartar a resposta
-    // (`sem_envio_vigente`). `email_send_id` (FK obrigatória) recebe o
-    // último envio ao hotel de qualquer status, só como referência.
     const vigenteBroker = !vigenteHotel && origem === "broker" && brokerSendId ? reserva.enviosBroker.find((e) => e.id === brokerSendId) ?? null : null;
     if (!vigenteHotel && !vigenteBroker) return { ...comReserva, tipo: "sem_envio_vigente" };
     if (vigenteBroker && !reserva.ultimoEnvioHotelQualquerStatus) return { ...comReserva, tipo: "sem_envio_vigente", motivo: "sem envio ao hotel para ancorar a FK" };
@@ -982,16 +987,43 @@ export async function listarEProcessarIntercalado(
     if (r.interrompida) acumulado.interrompida = true;
   };
 
+  // `undefined` = desconhecido (fonte de teste que não embrulha o erro em
+  // `ErroListagemParcial` — nenhum clamp é aplicado, preserva o
+  // comportamento anterior). `null` = conhecido e NADA está confirmado
+  // seguro ainda (grupo empatado único, sem nenhum instante anterior
+  // distinto visto). string = o instante até onde é seguro avançar.
+  let limiteCursorSeguro: string | null | undefined;
   try {
     const listagem = await fonte.listar({ desde: params.desde, ate: params.ate, prazo: params.prazo, aoPagina: processarPagina });
     listagemCompleta = listagem.completa;
-  } catch {
+    limiteCursorSeguro = listagem.limiteCursorSeguro;
+  } catch (erro) {
     // Página de listagem falhou (ex. erro HTTP do Graph): as páginas
     // anteriores já foram processadas por `processarPagina` e contam no
     // acumulado. Só a listagem a partir daqui fica incompleta — a próxima
     // execução retoma de onde o cursor ficou (nunca perde o processado).
     listagemCompleta = false;
     acumulado.interrompida = true;
+    limiteCursorSeguro = erro instanceof ErroListagemParcial ? erro.parcial.limiteCursorSeguro : undefined;
+  }
+
+  // Codex C1 (revisão final): nunca avançar o cursor além do que a listagem
+  // confirma completo. Com `completa: true` (ou pelo menos um instante
+  // distinto já fechado antes do grupo final), `limiteCursorSeguro` cobre o
+  // que `ultimaDecidida` normalmente já aponta — o CLAMP só muda algo no
+  // caso extremo em que a execução terminou (prazo/erro) com um grupo de
+  // `receivedDateTime` empatado ainda em aberto: as mensagens desse grupo já
+  // foram processadas e gravadas por `processarPagina` (nunca descartadas),
+  // mas o cursor só avança até a mensagem anterior ao grupo aberto — a
+  // sobreposição de 60 min da próxima execução reencontra o resto do grupo
+  // (dedup por id conhecido evita reprocessar o que já foi decidido).
+  if (acumulado.ultimaDecidida && listagemCompleta === false && limiteCursorSeguro !== undefined) {
+    if (limiteCursorSeguro === null || compararInstantes(acumulado.ultimaDecidida.recebidoEm, limiteCursorSeguro) > 0) {
+      const seguro = limiteCursorSeguro
+        ? [...acumulado.decisoes].reverse().find((d) => !NAO_DECIDIDAS.has(d.tipo) && d.recebidoEm && compararInstantes(d.recebidoEm, limiteCursorSeguro!) <= 0)
+        : undefined;
+      acumulado.ultimaDecidida = seguro ? { recebidoEm: seguro.recebidoEm!, chave: seguro.internetMessageId } : null;
+    }
   }
 
   return { ...acumulado, listagemCompleta };

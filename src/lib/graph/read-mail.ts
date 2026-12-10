@@ -82,7 +82,31 @@ export type ListagemDaCaixa = {
   /** false = o prazo acabou (ou uma página falhou) antes da última página; as mensagens devolvidas são um prefixo. */
   completa: boolean;
   paginas: number;
+  /**
+   * Codex C1 (revisão final): limite até onde é SEGURO avançar o cursor
+   * nesta execução. `completa: true` → null (tudo foi listado até o fim da
+   * janela, nada fica incerto). `completa: false` → o instante do último
+   * grupo de `receivedDateTime` EMPATADO ainda pode ter irmãos numa página
+   * não buscada (o Graph não garante ordem estável dentro do mesmo
+   * instante); o limite é o instante distinto ANTERIOR a esse grupo aberto
+   * — `null` se a janela inteira listada até agora for um único instante
+   * empatado (nenhum avanço de cursor é seguro ainda, mesmo assim as
+   * mensagens já buscadas são entregues a `aoPagina` e processadas
+   * normalmente nesta execução, nunca descartadas).
+   */
+  limiteCursorSeguro: string | null;
 };
+
+/** Último instante distinto ANTES do grupo empatado final de `mensagens` (ordenadas). `null` se só houver um instante. */
+export function limiteAnteriorAoUltimoGrupo(mensagens: readonly Pick<MensagemGraph, "receivedDateTime">[]): string | null {
+  const ultimo = mensagens[mensagens.length - 1]?.receivedDateTime ?? null;
+  if (!ultimo) return null;
+  for (let i = mensagens.length - 2; i >= 0; i -= 1) {
+    const t = mensagens[i].receivedDateTime;
+    if (t && t !== ultimo) return t;
+  }
+  return null;
+}
 
 /**
  * Todas as mensagens recebidas na caixa autorizada em [desde, ate), em ordem
@@ -93,13 +117,24 @@ export type ListagemDaCaixa = {
  * sempre o final, e a próxima execução retoma pelo cursor.
  *
  * Codex C1: com `aoPagina`, cada página é entregue ao chamador IMEDIATAMENTE
- * (antes de buscar a próxima), para que o processamento aconteça intercalado
- * com a listagem — sem isto, uma janela grande/lenta podia consumir todo o
- * `prazo` só listando, devolvendo zero mensagens processadas e retendo o
- * cursor indefinidamente (a próxima execução relia a mesma janela do zero).
- * Mensagens com o MESMO `receivedDateTime` na borda de duas páginas são
- * retidas e entregues junto com a próxima página (nunca divididas), para que
- * o desempate por chave funcione mesmo quando o Graph as separa.
+ * ao chegar (antes de buscar a próxima), para que o processamento (gravação,
+ * notificação) aconteça intercalado com a listagem e dentro do `prazo` —
+ * sem isto, uma janela grande/lenta podia consumir todo o `prazo` só
+ * listando, devolvendo zero mensagens processadas.
+ *
+ * Codex C1 (revisão final): a versão anterior retinha a página INTEIRA
+ * sempre que ela terminava num instante empatado com a próxima — com várias
+ * páginas seguidas inteiramente no MESMO instante (caso reproduzido: três
+ * páginas, 16 s cada, todas com o mesmo `receivedDateTime`), nada nunca era
+ * entregue a `aoPagina` até o prazo já ter esgotado, e a entrega tardia
+ * (depois do prazo) não processava nada — a próxima execução recomeçava do
+ * zero na mesma página. Agora toda página é entregue IMEDIATAMENTE, sempre
+ * (processamento sempre progride, nunca espera o grupo empatado terminar);
+ * a cautela do desempate vira só `limiteCursorSeguro` (ver acima), que
+ * `mailbox-reader.ts` usa para não avançar o cursor além do que está
+ * confirmado completo — a sobreposição de 60 min da próxima execução
+ * reencontra o resto do grupo empatado (dedup por id conhecido o protege de
+ * reprocessar o que já foi decidido).
  * Um erro numa página NÃO descarta as páginas anteriores já entregues a
  * `aoPagina` — só interrompe a listagem a partir dali (`completa: false`).
  *
@@ -123,7 +158,6 @@ export async function listarMensagensDesde(params: {
   });
 
   const mensagens: MensagemGraph[] = [];
-  let pendentes: MensagemGraph[] = [];
   let proximaUrl: string | null = `/users/${caixa}/messages?${query.toString()}`;
   let paginas = 0;
   let completa = true;
@@ -140,22 +174,20 @@ export async function listarMensagensDesde(params: {
         completa = false;
         break;
       }
-      const resposta: Response = await graphFetch(proximaUrl, { headers: { Prefer: 'IdType="ImmutableId"' } });
+      // Codex C1 (revisão final): o timeout da requisição nunca excede o
+      // tempo restante do `prazo` da execução — sem isto, uma chamada
+      // iniciada perto do fim do orçamento podia levar até TIMEOUT_MS (20s)
+      // mesmo com poucos segundos restantes, estourando o maxDuration da
+      // função (60s) sem deixar margem para persistir o que já foi decidido.
+      const restante = params.prazo !== undefined ? params.prazo - Date.now() : undefined;
+      const signal = restante !== undefined ? AbortSignal.timeout(Math.max(1_000, Math.min(20_000, restante))) : undefined;
+      const resposta: Response = await graphFetch(proximaUrl, { headers: { Prefer: 'IdType="ImmutableId"' }, signal });
       if (!resposta.ok) {
         const corpo = await resposta.text();
         throw new ErroGraph(resposta.status, `Falha ao listar mensagens (HTTP ${resposta.status}): ${corpo.slice(0, 300)}`);
       }
       const dados = (await resposta.json()) as { value?: MensagemGraphBruta[]; "@odata.nextLink"?: string };
-      const temProximaPagina = Boolean(dados["@odata.nextLink"]);
-      const paginaOrdenada = ordenarPorRecebimento([...pendentes, ...(dados.value ?? []).map(normalizarMensagem)]);
-      pendentes = [];
-      if (temProximaPagina && paginaOrdenada.length > 0) {
-        const ultimoTempo = paginaOrdenada[paginaOrdenada.length - 1].receivedDateTime;
-        if (ultimoTempo) {
-          const indiceCorte = paginaOrdenada.findIndex((m) => m.receivedDateTime === ultimoTempo);
-          pendentes = paginaOrdenada.splice(indiceCorte);
-        }
-      }
+      const paginaOrdenada = ordenarPorRecebimento((dados.value ?? []).map(normalizarMensagem));
       await entregar(paginaOrdenada);
       proximaUrl = dados["@odata.nextLink"] ?? null;
       paginas += 1;
@@ -165,11 +197,23 @@ export async function listarMensagensDesde(params: {
     // são descartadas — só a listagem a partir daqui é interrompida. O erro
     // é sempre relançado (o chamador decide: mailbox-run.ts trata como
     // listagem incompleta, sem perder o que já foi processado).
-    await entregar(pendentes);
-    throw erro;
+    completa = false;
+    const limiteCursorSeguro = limiteAnteriorAoUltimoGrupo(mensagens);
+    throw new ErroListagemParcial(erro, { mensagens, completa, paginas, limiteCursorSeguro });
   }
-  await entregar(pendentes);
-  return { mensagens, completa, paginas };
+  const limiteCursorSeguro = completa ? null : limiteAnteriorAoUltimoGrupo(mensagens);
+  return { mensagens, completa, paginas, limiteCursorSeguro };
+}
+
+/** Erro de listagem que preserva o progresso parcial (mensagens já entregues a `aoPagina`) para o chamador decidir o limite de cursor seguro. */
+export class ErroListagemParcial extends Error {
+  constructor(
+    readonly causa: unknown,
+    readonly parcial: ListagemDaCaixa
+  ) {
+    super(causa instanceof Error ? causa.message : String(causa));
+    this.name = "ErroListagemParcial";
+  }
 }
 
 /**

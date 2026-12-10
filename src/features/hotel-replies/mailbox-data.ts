@@ -185,13 +185,23 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
         externoDaReserva.set(b.reservation_id, r.localizador_externo);
       }
 
-      // Codex A1: reservas com envio ao broker mas SEM NENHUM envio bem-
-      // sucedido ao hotel precisam de uma âncora (email_send_id é FK
-      // obrigatória) — o envio ao hotel mais recente, qualquer status,
-      // nunca usado para decidir origem/correlação, só para não perder a
-      // resposta (antes: "sem_envio_vigente", descartada em silêncio).
-      const idsSemEnvioHotelComBroker = [...enviosBrokerPorReserva.keys()].filter((id) => (reservas.get(id)?.enviosHotel.length ?? 0) === 0);
-      for (const lote of emLotes(idsSemEnvioHotelComBroker)) {
+      // Codex A1 (revisão final): a âncora de FK (email_send_id é
+      // obrigatória) precisa existir para TODA reserva com envio ao broker —
+      // não só as que NUNCA tiveram envio bem-sucedido ao hotel. Uma reserva
+      // pode ter um envio ao hotel bem-sucedido, mas só DEPOIS do
+      // recebimento da resposta do broker (ex.: o consultor corrigiu o
+      // e-mail e reenviou ao hotel depois); nesse caso `envioVigente(
+      // enviosHotel, recebidoEm)` em mailbox-reader.ts dá null PARA AQUELA
+      // mensagem especificamente, mesmo com `enviosHotel.length > 0` — e a
+      // versão anterior só preenchia `ultimoEnvioHotelQualquerStatus` quando
+      // `enviosHotel.length === 0`, deixando esse caso sem âncora (voltava a
+      // "sem_envio_vigente", descartando a resposta do broker em silêncio).
+      // A decisão de qual envio é "vigente" continua sendo feita por
+      // mensagem, em mailbox-reader.ts, considerando a situação da reserva
+      // NO INSTANTE do recebimento — este índice só garante que SEMPRE há
+      // uma âncora de FK disponível quando ela for necessária.
+      const comBroker = [...enviosBrokerPorReserva.keys()];
+      for (const lote of emLotes(comBroker)) {
         const { data: qualquerEnvio, error: erroQualquerEnvio } = await db()
           .from("email_sends")
           .select("id, reservation_id, created_at, created_by, tipo")
@@ -210,7 +220,6 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
       // Localizadores externos: só das reservas com envio ao broker (sem ele
       // o critério não se aplica). Por acomodação + resumo da reserva.
       const minimo = tamanhoMinimoLocalizadorExterno();
-      const comBroker = [...enviosBrokerPorReserva.keys()];
       const codigosPorReserva = new Map<string, Set<string>>();
       for (const id of comBroker) {
         codigosPorReserva.set(id, new Set(extrairLocalizadoresExternos(externoDaReserva.get(id) ?? null, minimo)));
