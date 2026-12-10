@@ -14,7 +14,7 @@ Autorização recebida: o n8n é o único agendador oficial do projeto. A entrad
 
 **Débito técnico registrado (futuro, fora do escopo desta correção):** `enviar-pendentes` (`batch-send.ts`) e `cobrar-hoteis` (`collection.ts`) continuam sem lease/lock algum contra execução concorrente da mesma rota — hoje isso só importava pela duplicidade Vercel+n8n (já eliminada); mas o risco de concorrência interna ao próprio n8n (reexecução manual, retry, timeout de 55s com nova tentativa) continua existindo e não foi tratado aqui, por instrução explícita ("não implementar novos mecanismos de lock").
 
-**Verificação pós-deploy:** nenhum Cron Job cadastrado no projeto Vercel após o deploy (painel/API). Nenhum job de envio/cobrança foi disparado manualmente para teste, por instrução explícita.
+**Verificação pós-deploy.** Commit `c905e0c`, push para `main`, deploy automático da Vercel promovido a produção (`dpl_jJK7ZVTS22M4GEywYBxCRrDR2Pt3`, `reconfirmacao-hotel-online.vercel.app`). `vercel inspect` do novo deployment (resumo e build logs) não mostra nenhuma seção/menção de Cron Jobs, consistente com `vercel.json` vazio (`{}`); `vercel project inspect` também não lista nenhum cron associado ao projeto. Nenhum job de envio/cobrança foi disparado manualmente para teste, por instrução explícita.
 
 ---
 
