@@ -57,6 +57,19 @@ function obrigatorio(nome: string): string {
   return v;
 }
 
+// Codex A4: grava em arquivo + rename (atômico no mesmo filesystem), nunca
+// write direto no arquivo final. Uma queda no meio de um writeFileSync
+// direto podia truncar o .progresso.json; na retomada isso é lido como JSON
+// inválido (falha dura) OU, se o truncamento parar exatamente num limite que
+// ainda parseia, como um contador menor que o real — gastando de novo
+// chamadas de IA que já tinham sido consumidas (o orçamento de 30 é por
+// LOTE, para sempre).
+export function salvarArquivoAtomico(caminho: string, conteudo: string): void {
+  const temporario = `${caminho}.tmp-${process.pid}`;
+  fs.writeFileSync(temporario, conteudo);
+  fs.renameSync(temporario, caminho);
+}
+
 const SEM_IA: Interpretador = (m, r, e, o) => interpretarResposta(m, r, e, { ...o, permitirIA: false });
 const COM_IA: Interpretador = (m, r, e, o) => interpretarResposta(m, r, e, o);
 
@@ -115,6 +128,7 @@ async function executar() {
   const lote = obrigatorio("lote");
   const lista = new Set<string>(JSON.parse(fs.readFileSync(arquivoLista, "utf8")) as string[]);
   if (lista.size === 0) throw new Error("Lista aprovada vazia.");
+
   // Contador por LOTE (nunca pelo nome do arquivo da lista, que pode ser
   // copiado/renomeado): persistido a cada TENTATIVA de chamada de IA — não só
   // no fim da execução — para sobreviver a uma queda no meio do processo.
@@ -123,7 +137,7 @@ async function executar() {
     ? JSON.parse(fs.readFileSync(arquivoProgresso, "utf8"))
     : { chamadasIA: 0, execucoes: [] };
   const restanteIA = Math.max(0, LIMITE_TOTAL_IA - progresso.chamadasIA);
-  const salvarProgresso = () => fs.writeFileSync(arquivoProgresso, JSON.stringify(progresso, null, 2));
+  const salvarProgresso = () => salvarArquivoAtomico(arquivoProgresso, JSON.stringify(progresso, null, 2));
   const orcamentoIA = criarOrcamentoIA(restanteIA, () => {
     progresso.chamadasIA += 1;
     salvarProgresso();
@@ -141,8 +155,22 @@ async function executar() {
   try {
     const repositorio = criarRepositorioLeitura(supabase);
     const destino = criarDestinoRpc(supabase, concedido.token, ator, 300);
-    const listagem = await listarMensagensDesde({ desde, ate });
     const [indice, conhecidas] = await Promise.all([repositorio.carregarIndice(), repositorio.carregarIdsConhecidos()]);
+
+    // Codex A4: antes de gastar orçamento de IA e tempo buscando a janela
+    // inteira no Graph, reporta quais ids da lista aprovada JÁ estão
+    // conhecidos (registrados, ambíguos ou em leitura_falhas esgotada/
+    // descartada) — eles serão pulados silenciosamente por decidir()
+    // (conhecidas.has), e o operador precisa saber ANTES do resultado final
+    // se a lista aprovada está desatualizada (ex.: a leitura automática ou
+    // uma execução anterior desta recuperação já capturou parte dela por
+    // outro caminho).
+    const idsJaConhecidos = [...conhecidas].filter((id) => lista.has(id));
+    if (idsJaConhecidos.length > 0) {
+      console.warn(JSON.stringify({ aviso: "ids_ja_conhecidos_serao_pulados", quantidade: idsJaConhecidos.length, ids: idsJaConhecidos }, null, 2));
+    }
+
+    const listagem = await listarMensagensDesde({ desde, ate });
     const r = await processarMensagens(listagem.mensagens, conhecidas, indice, { repositorio, destino, interpretar: COM_IA }, {
       caixa: caixaAutorizada(),
       corte: null,
@@ -159,9 +187,22 @@ async function executar() {
     salvarProgresso();
     const daLista = r.decisoes.filter((d) => lista.has(d.internetMessageId));
     const naoEncontradas = [...lista].filter((id) => !daLista.some((d) => d.internetMessageId === id));
+    // Codex A4: um id da lista aprovada que não resolveu como `registrada`
+    // (ex.: ambígua, sem_envio_vigente, fora_da_janela) é um CONFLITO com o
+    // relatório de simulação que a aprovou — os dados mudaram entre a
+    // simulação e a execução (nova reserva, novo envio, domínio de broker
+    // alterado etc.). Isso tem que ser reportado explicitamente, não só
+    // somado como mais uma linha de `porTipo`, porque o operador aprovou
+    // essa mensagem esperando um resultado específico.
+    const conflitos = daLista.filter((d) => d.tipo !== "registrada").map((d) => ({ internetMessageId: d.internetMessageId, tipo: d.tipo, motivo: d.motivo ?? null }));
     console.log(
       JSON.stringify(
-        { porTipo: Object.fromEntries(Object.entries(Object.groupBy(daLista, (d) => d.tipo)).map(([t, v]) => [t, v?.length ?? 0])), naoEncontradas, chamadasIATotal: progresso.chamadasIA },
+        {
+          porTipo: Object.fromEntries(Object.entries(Object.groupBy(daLista, (d) => d.tipo)).map(([t, v]) => [t, v?.length ?? 0])),
+          naoEncontradas,
+          conflitos,
+          chamadasIATotal: progresso.chamadasIA,
+        },
         null,
         2
       )
@@ -171,12 +212,18 @@ async function executar() {
   }
 }
 
-const modo = process.argv.includes("--executar") ? executar : process.argv.includes("--simular") ? simular : null;
-if (!modo) {
-  console.error("Informe --simular ou --executar.");
-  process.exit(2);
+// Guarda de execução (igual a replay-caixa.manual.ts): sem ela, importar este
+// módulo num teste (para exercitar salvarArquivoAtomico, por exemplo)
+// disparava process.exit(2) no load, porque nenhum --simular/--executar está
+// presente no argv do test runner.
+if (process.argv[1]?.endsWith("recuperar-respostas-ignoradas.manual.ts")) {
+  const modo = process.argv.includes("--executar") ? executar : process.argv.includes("--simular") ? simular : null;
+  if (!modo) {
+    console.error("Informe --simular ou --executar.");
+    process.exit(2);
+  }
+  modo().catch((erro) => {
+    console.error(erro instanceof Error ? erro.message : erro);
+    process.exit(1);
+  });
 }
-modo().catch((erro) => {
-  console.error(erro instanceof Error ? erro.message : erro);
-  process.exit(1);
-});
