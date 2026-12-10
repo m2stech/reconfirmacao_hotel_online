@@ -87,7 +87,9 @@ begin
     'cursor_chave', v.cursor_chave,
     'inicio_processamento_automatico', v.inicio_processamento_automatico,
     'ultima_reconciliacao_curta_em', v.ultima_reconciliacao_curta_em,
-    'ultima_reconciliacao_longa_em', v.ultima_reconciliacao_longa_em
+    'ultima_reconciliacao_longa_em', v.ultima_reconciliacao_longa_em,
+    'reconciliacao_curta_pendente_desde', v.reconciliacao_curta_pendente_desde,
+    'reconciliacao_longa_pendente_desde', v.reconciliacao_longa_pendente_desde
   );
 end;
 $$;
@@ -153,10 +155,39 @@ set search_path = ''
 as $$
 begin
   perform reconfirmacao.exigir_lease(p_token);
+  -- Codex (achado médio): ao concluir, limpa a âncora pendente (se havia)
+  -- junto com o timestamp de "última reconciliação" — a próxima janela
+  -- volta a ser calculada normalmente a partir de agora().
   if p_tipo = 'curta' then
-    update reconfirmacao.leitura_caixa set ultima_reconciliacao_curta_em = clock_timestamp() where contexto = 'producao';
+    update reconfirmacao.leitura_caixa set ultima_reconciliacao_curta_em = clock_timestamp(), reconciliacao_curta_pendente_desde = null where contexto = 'producao';
   elsif p_tipo = 'longa' then
-    update reconfirmacao.leitura_caixa set ultima_reconciliacao_longa_em = clock_timestamp() where contexto = 'producao';
+    update reconfirmacao.leitura_caixa set ultima_reconciliacao_longa_em = clock_timestamp(), reconciliacao_longa_pendente_desde = null where contexto = 'producao';
+  else
+    raise exception 'Tipo de reconciliação inválido: %', p_tipo;
+  end if;
+end;
+$$;
+
+-- Codex (achado médio): âncora do limite inferior da janela de
+-- reconciliação enquanto ela não conclui numa execução (ver comentário da
+-- coluna, migration 120100). Idempotente e "trava no primeiro valor": uma
+-- vez setada, uma nova chamada com `p_desde` diferente NÃO move a âncora —
+-- só `registrar_reconciliacao_leitura` (conclusão) a limpa. Isso garante que
+-- o limite inferior nunca avança enquanto a mesma janela ainda não foi
+-- totalmente decidida, mesmo que a execução seja interrompida e retomada
+-- várias vezes.
+create function reconfirmacao.marcar_reconciliacao_pendente(p_token uuid, p_tipo text, p_desde timestamptz)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform reconfirmacao.exigir_lease(p_token);
+  if p_tipo = 'curta' then
+    update reconfirmacao.leitura_caixa set reconciliacao_curta_pendente_desde = p_desde where contexto = 'producao' and reconciliacao_curta_pendente_desde is null;
+  elsif p_tipo = 'longa' then
+    update reconfirmacao.leitura_caixa set reconciliacao_longa_pendente_desde = p_desde where contexto = 'producao' and reconciliacao_longa_pendente_desde is null;
   else
     raise exception 'Tipo de reconciliação inválido: %', p_tipo;
   end if;
@@ -620,6 +651,7 @@ begin
     'reconfirmacao.liberar_lease_leitura(uuid)',
     'reconfirmacao.avancar_cursor_leitura(uuid, timestamptz, text)',
     'reconfirmacao.registrar_reconciliacao_leitura(uuid, text)',
+    'reconfirmacao.marcar_reconciliacao_pendente(uuid, text, timestamptz)',
     'reconfirmacao.inserir_notificacao_idempotente(jsonb, uuid)',
     'reconfirmacao.registrar_resposta(uuid, uuid, jsonb, jsonb, jsonb, jsonb)',
     'reconfirmacao.registrar_resposta_ambigua(uuid, jsonb, jsonb)',

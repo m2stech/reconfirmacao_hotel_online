@@ -432,6 +432,44 @@ describe("lease com token de exclusividade (§4.1)", () => {
     expect(r.rows[0].l.situacao).toBe("nao_inicializado");
     await outro.close();
   }, 60_000);
+
+  // Codex (achado médio): sem âncora persistida, cada tentativa de uma
+  // reconciliação que nunca conclui recalculava o limite inferior da janela
+  // como agora() - janela — uma mensagem perto da ponta antiga podia sair da
+  // janela sem nunca ter sido decidida.
+  it("marcar_reconciliacao_pendente trava no primeiro valor; registrar_reconciliacao_leitura limpa", async () => {
+    const token = await tomarLease();
+    const primeira = "2026-11-01T00:00:00Z";
+    const segunda = "2026-11-05T00:00:00Z";
+    await db.query("select reconfirmacao.marcar_reconciliacao_pendente($1, 'curta', $2)", [token, primeira]);
+    const antes = await db.query<{ v: string }>("select reconciliacao_curta_pendente_desde::text v from reconfirmacao.leitura_caixa");
+    expect(new Date(antes.rows[0].v).toISOString()).toBe(new Date(primeira).toISOString());
+
+    // Uma segunda chamada, com valor diferente (próxima tentativa, janela
+    // recalculada a partir de "agora"), NÃO move a âncora já travada.
+    await db.query("select reconfirmacao.marcar_reconciliacao_pendente($1, 'curta', $2)", [token, segunda]);
+    const ainda = await db.query<{ v: string }>("select reconciliacao_curta_pendente_desde::text v from reconfirmacao.leitura_caixa");
+    expect(new Date(ainda.rows[0].v).toISOString()).toBe(new Date(primeira).toISOString());
+
+    // Concluir (registrar_reconciliacao_leitura) limpa a âncora.
+    await db.query("select reconfirmacao.registrar_reconciliacao_leitura($1, 'curta')", [token]);
+    const depois = await db.query<{ v: string | null }>("select reconciliacao_curta_pendente_desde::text v from reconfirmacao.leitura_caixa");
+    expect(depois.rows[0].v).toBeNull();
+  });
+
+  it("concluir só a reconciliação longa limpa a âncora longa, nunca a da curta (mailbox-run.ts limpa a curta com uma 2ª chamada separada)", async () => {
+    const token = await tomarLease();
+    await db.query("select reconfirmacao.marcar_reconciliacao_pendente($1, 'curta', now())", [token]);
+    await db.query("select reconfirmacao.marcar_reconciliacao_pendente($1, 'longa', now())", [token]);
+    await db.query("select reconfirmacao.registrar_reconciliacao_leitura($1, 'longa')", [token]);
+    const r = await db.query<{ curta: string | null; longa: string | null }>(
+      "select reconciliacao_curta_pendente_desde::text curta, reconciliacao_longa_pendente_desde::text longa from reconfirmacao.leitura_caixa"
+    );
+    expect(r.rows[0].curta).not.toBeNull();
+    expect(r.rows[0].longa).toBeNull();
+    // limpa para não afetar outros testes
+    await db.query("update reconfirmacao.leitura_caixa set reconciliacao_curta_pendente_desde = null");
+  });
 });
 
 // ---------------------------------------------------------------------------

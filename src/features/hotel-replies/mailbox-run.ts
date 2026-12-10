@@ -76,6 +76,8 @@ type LeaseConcedido = {
   inicio_processamento_automatico: string;
   ultima_reconciliacao_curta_em: string | null;
   ultima_reconciliacao_longa_em: string | null;
+  reconciliacao_curta_pendente_desde: string | null;
+  reconciliacao_longa_pendente_desde: string | null;
 };
 
 export function leituraBloqueada(): boolean {
@@ -165,7 +167,15 @@ export async function executarLeituraProducao(
     if (tipo && sobraTempo && !incremental.interrompida) {
       modoRegistro = tipo === "longa" ? "reconciliacao_longa" : "reconciliacao_curta";
       const janela = tipo === "longa" ? RECONCILIACAO_LONGA.janelaMs : RECONCILIACAO_CURTA.janelaMs;
-      const r = await listarEProcessarIntercalado(fonte, { desde: new Date(agora() - janela), ate: desde, prazo }, conhecidas, indice, deps, opcoesBase);
+      // Codex (achado médio): se uma tentativa anterior desta janela ficou
+      // pendente (interrompida/com retidas), reusa a MESMA âncora inferior
+      // em vez de recalcular `agora() - janela` — senão, numa reconciliação
+      // que nunca conclui, o limite inferior avança a cada tentativa e uma
+      // mensagem perto da ponta antiga da janela sai dela sem nunca ter
+      // sido decidida (perda silenciosa).
+      const pendenteDesde = tipo === "longa" ? concedido.reconciliacao_longa_pendente_desde : concedido.reconciliacao_curta_pendente_desde;
+      const limiteInferior = pendenteDesde ? new Date(pendenteDesde) : new Date(agora() - janela);
+      const r = await listarEProcessarIntercalado(fonte, { desde: limiteInferior, ate: desde, prazo }, conhecidas, indice, deps, opcoesBase);
       // Concluída = listou tudo e decidiu tudo (sem retidas). Senão, repete na próxima.
       const concluida = r.listagemCompleta && !r.interrompida && r.metricas.adiadas === 0 && r.metricas.falhas === r.metricas.falhasEsgotadas;
       if (concluida) {
@@ -177,6 +187,10 @@ export async function executarLeituraProducao(
             if (error) throw error;
           });
         }
+      } else {
+        await rpc.rpc("marcar_reconciliacao_pendente", { p_token: token, p_tipo: tipo, p_desde: limiteInferior.toISOString() }).then(({ error }) => {
+          if (error) throw error;
+        });
       }
       reconciliacao = { tipo, metricas: r.metricas, concluida };
       metricasTotais = somar(metricasTotais, r.metricas);

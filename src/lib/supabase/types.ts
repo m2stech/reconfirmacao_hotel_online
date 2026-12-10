@@ -941,6 +941,8 @@ export type Database = {
           lease_token: string | null
           ultima_reconciliacao_curta_em: string | null
           ultima_reconciliacao_longa_em: string | null
+          reconciliacao_curta_pendente_desde: string | null
+          reconciliacao_longa_pendente_desde: string | null
         }
         Insert: {
           atualizado_em?: string
@@ -953,6 +955,8 @@ export type Database = {
           lease_token?: string | null
           ultima_reconciliacao_curta_em?: string | null
           ultima_reconciliacao_longa_em?: string | null
+          reconciliacao_curta_pendente_desde?: string | null
+          reconciliacao_longa_pendente_desde?: string | null
         }
         Update: {
           atualizado_em?: string
@@ -965,6 +969,8 @@ export type Database = {
           lease_token?: string | null
           ultima_reconciliacao_curta_em?: string | null
           ultima_reconciliacao_longa_em?: string | null
+          reconciliacao_curta_pendente_desde?: string | null
+          reconciliacao_longa_pendente_desde?: string | null
         }
         Relationships: []
       }
@@ -1454,6 +1460,10 @@ export type Database = {
       }
       registrar_reconciliacao_leitura: {
         Args: { p_token: string; p_tipo: string }
+        Returns: undefined
+      }
+      marcar_reconciliacao_pendente: {
+        Args: { p_token: string; p_tipo: string; p_desde: string }
         Returns: undefined
       }
       registrar_resposta: {

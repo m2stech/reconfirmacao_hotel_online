@@ -271,11 +271,17 @@ create table reconfirmacao.leitura_caixa (
   lease_origem text,
   ultima_reconciliacao_curta_em timestamptz,
   ultima_reconciliacao_longa_em timestamptz,
+  reconciliacao_curta_pendente_desde timestamptz,
+  reconciliacao_longa_pendente_desde timestamptz,
   atualizado_em timestamptz not null default now()
 );
 
 comment on table reconfirmacao.leitura_caixa is
   'Posição da leitura centralizada da caixa (cursor composto recebido_em + chave) e lease com token de exclusividade. Só alterável pelas RPCs (service_role). Sem linha = leitura não inicializada (o job não lê).';
+comment on column reconfirmacao.leitura_caixa.reconciliacao_curta_pendente_desde is
+  'Codex (achado médio): âncora do limite inferior da janela de reconciliação curta enquanto ela não conclui. Sem isso, cada tentativa recalculava o limite inferior como agora() − janela — numa reconciliação que nunca conclui (sempre interrompida/com adiadas), o limite inferior avança a cada tentativa e uma mensagem perto da ponta antiga da janela podia sair da janela sem nunca ter sido decidida. NULL = sem reconciliação pendente (usa agora() − janela normalmente).';
+comment on column reconfirmacao.leitura_caixa.reconciliacao_longa_pendente_desde is
+  'Mesmo propósito de reconciliacao_curta_pendente_desde, para a reconciliação longa.';
 comment on column reconfirmacao.leitura_caixa.inicio_processamento_automatico is
   'Corte de implantação: mensagens recebidas ANTES dele que não estejam no banco não são gravadas pela leitura automática — ficam para a recuperação histórica com lista aprovada.';
 
