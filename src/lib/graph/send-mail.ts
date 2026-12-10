@@ -34,6 +34,8 @@ export type ResultadoEnvio =
       graphMessageId: string;
       conversationId: string | null;
       internetMessageId: string | null;
+      /** Codex (achado médio): instante de envio reportado pelo Graph, quando o GET de metadados teve sucesso. */
+      sentDateTime: string | null;
     }
   | { sucesso: false; erro: string };
 
@@ -84,6 +86,7 @@ export async function enviarEmail(params: {
     graphMessageId: metadados?.id ?? messageId,
     conversationId: metadados?.conversationId ?? null,
     internetMessageId: metadados?.internetMessageId ?? null,
+    sentDateTime: metadados?.sentDateTime ?? null,
   };
 }
 
@@ -97,6 +100,7 @@ async function buscarMetadadosMensagem(caixa: string, messageId: string) {
       id: string;
       conversationId: string | null;
       internetMessageId: string | null;
+      sentDateTime: string | null;
     };
   } catch {
     return null;

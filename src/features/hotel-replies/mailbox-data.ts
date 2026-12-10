@@ -63,6 +63,18 @@ export function dominiosAutorizadosDoBroker(broker: BrokerEmbutido | null): stri
   return [...new Set((broker?.dominios_resposta ?? []).map((d) => d.toLowerCase()))];
 }
 
+/**
+ * Codex (achado médio): `created_at` é o instante de PERSISTÊNCIA no banco,
+ * não o instante em que o Graph de fato enviou. Quando o Graph confirmou o
+ * envio e devolveu `sentDateTime` (gravado em `sent_at_graph`), ele é o
+ * valor mais fiel para "esta mensagem é posterior ao envio" — created_at
+ * continua sendo o fallback para o legado e para envios cujo GET de
+ * metadados falhou.
+ */
+export function dataEfetivaEnvio(e: { created_at: string; sent_at_graph: string | null }): string {
+  return e.sent_at_graph ?? e.created_at;
+}
+
 function primeira<T>(valor: T | T[] | null | undefined): T | null {
   if (Array.isArray(valor)) return valor[0] ?? null;
   return valor ?? null;
@@ -83,7 +95,7 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
       const emails = await lerTodasAsPaginas((inicio, fim) =>
         db()
           .from("email_sends")
-          .select(`id, reservation_id, tipo, destinatario, assunto, graph_conversation_id, internet_message_id, graph_message_id, created_at, created_by, ${colunasReserva}`)
+          .select(`id, reservation_id, tipo, destinatario, assunto, graph_conversation_id, internet_message_id, graph_message_id, created_at, sent_at_graph, created_by, ${colunasReserva}`)
           .eq("status", "enviado")
           .order("id")
           .range(inicio, fim)
@@ -91,7 +103,7 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
       const brokers = await lerTodasAsPaginas((inicio, fim) =>
         db()
           .from("broker_sends")
-          .select(`id, reservation_id, broker_id, destinatario, assunto, graph_conversation_id, internet_message_id, graph_message_id, created_at, created_by, ${colunasReserva}, brokers(id, email, dominios_resposta)`)
+          .select(`id, reservation_id, broker_id, destinatario, assunto, graph_conversation_id, internet_message_id, graph_message_id, created_at, sent_at_graph, created_by, ${colunasReserva}, brokers(id, email, dominios_resposta)`)
           .eq("status", "enviado")
           .order("id")
           .range(inicio, fim)
@@ -130,14 +142,14 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
           graphMessageId: e.graph_message_id,
           assunto: e.assunto,
           localizador: r.localizador,
-          dataEnvio: e.created_at,
+          dataEnvio: dataEfetivaEnvio(e),
           origem: "hotel",
           dataCheckin: r.data_checkin,
           dataCheckout: r.data_checkout,
         });
         const reserva = reservaDe(e.reservation_id, r);
-        reserva.enviosHotel.push({ id: e.id, dataEnvio: e.created_at, tipo: e.tipo, createdBy: e.created_by });
-        reserva.datasEnviosSucesso.push(e.created_at);
+        reserva.enviosHotel.push({ id: e.id, dataEnvio: dataEfetivaEnvio(e), tipo: e.tipo, createdBy: e.created_by });
+        reserva.datasEnviosSucesso.push(dataEfetivaEnvio(e));
       }
 
       const enviosBrokerPorReserva = new Map<string, EnvioBrokerIndexado[]>();
@@ -156,19 +168,19 @@ export function criarRepositorioLeitura(supabase: TypedClient): RepositorioLeitu
           graphMessageId: b.graph_message_id,
           assunto: b.assunto,
           localizador: r.localizador,
-          dataEnvio: b.created_at,
+          dataEnvio: dataEfetivaEnvio(b),
           origem: "broker",
           dataCheckin: r.data_checkin,
           dataCheckout: r.data_checkout,
         });
         const unicos = dominiosAutorizadosDoBroker(broker);
         const reserva = reservaDe(b.reservation_id, r);
-        reserva.datasEnviosSucesso.push(b.created_at);
+        reserva.datasEnviosSucesso.push(dataEfetivaEnvio(b));
         reserva.dominiosPorEnvioBroker.set(b.id, { brokerId: broker?.id ?? b.broker_id ?? null, dominios: unicos });
-        reserva.enviosBroker.push({ id: b.id, dataEnvio: b.created_at, tipo: "broker", createdBy: b.created_by });
+        reserva.enviosBroker.push({ id: b.id, dataEnvio: dataEfetivaEnvio(b), tipo: "broker", createdBy: b.created_by });
         enviosBrokerPorReserva.set(b.reservation_id, [
           ...(enviosBrokerPorReserva.get(b.reservation_id) ?? []),
-          { brokerSendId: b.id, brokerId: broker?.id ?? b.broker_id ?? null, dataEnvio: b.created_at, dominiosAutorizados: unicos },
+          { brokerSendId: b.id, brokerId: broker?.id ?? b.broker_id ?? null, dataEnvio: dataEfetivaEnvio(b), dominiosAutorizados: unicos },
         ]);
         externoDaReserva.set(b.reservation_id, r.localizador_externo);
       }

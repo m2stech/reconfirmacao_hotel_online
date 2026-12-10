@@ -106,6 +106,7 @@ async function executarEnvioEregistrar(
     graph_message_id: resultadoEnvio.sucesso ? resultadoEnvio.graphMessageId : null,
     graph_conversation_id: resultadoEnvio.sucesso ? resultadoEnvio.conversationId : null,
     internet_message_id: resultadoEnvio.sucesso ? resultadoEnvio.internetMessageId : null,
+    sent_at_graph: resultadoEnvio.sucesso ? resultadoEnvio.sentDateTime : null,
     created_by: userId,
   });
 

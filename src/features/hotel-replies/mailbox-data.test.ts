@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dominiosAutorizadosDoBroker } from "./mailbox-data";
+import { dataEfetivaEnvio, dominiosAutorizadosDoBroker } from "./mailbox-data";
 
 // Codex A2: a correlação por localizador_externo só pode confiar no domínio
 // explicitamente aprovado pelo admin (brokers.dominios_resposta). Antes desta
@@ -28,5 +28,18 @@ describe("dominiosAutorizadosDoBroker (Codex A2)", () => {
 
   it("normaliza para minúsculas e remove duplicatas", () => {
     expect(dominiosAutorizadosDoBroker({ id: "b1", email: null, dominios_resposta: ["Expediagroup.com", "expediagroup.com"] })).toEqual(["expediagroup.com"]);
+  });
+});
+
+// Codex (achado médio): created_at é o instante de PERSISTÊNCIA no banco, não
+// o instante em que o Graph de fato enviou. "mensagem é posterior ao envio"
+// deve preferir o sentDateTime do Graph quando disponível.
+describe("dataEfetivaEnvio", () => {
+  it("usa sent_at_graph quando presente", () => {
+    expect(dataEfetivaEnvio({ created_at: "2026-12-10T10:00:05Z", sent_at_graph: "2026-12-10T10:00:00Z" })).toBe("2026-12-10T10:00:00Z");
+  });
+
+  it("cai para created_at no legado (sent_at_graph nulo)", () => {
+    expect(dataEfetivaEnvio({ created_at: "2026-12-10T10:00:05Z", sent_at_graph: null })).toBe("2026-12-10T10:00:05Z");
   });
 });

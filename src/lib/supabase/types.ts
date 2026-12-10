@@ -555,6 +555,7 @@ export type Database = {
           id: string
           internet_message_id: string | null
           reservation_id: string
+          sent_at_graph: string | null
           status: Database["reconfirmacao"]["Enums"]["email_send_status"]
         }
         Insert: {
@@ -570,6 +571,7 @@ export type Database = {
           id?: string
           internet_message_id?: string | null
           reservation_id: string
+          sent_at_graph?: string | null
           status: Database["reconfirmacao"]["Enums"]["email_send_status"]
         }
         Update: {
@@ -585,6 +587,7 @@ export type Database = {
           id?: string
           internet_message_id?: string | null
           reservation_id?: string
+          sent_at_graph?: string | null
           status?: Database["reconfirmacao"]["Enums"]["email_send_status"]
         }
         Relationships: [
@@ -661,6 +664,7 @@ export type Database = {
           idioma: string | null
           internet_message_id: string | null
           reservation_id: string
+          sent_at_graph: string | null
           solicita_resposta: boolean | null
           status: Database["reconfirmacao"]["Enums"]["email_send_status"]
           tipo: Database["reconfirmacao"]["Enums"]["email_send_kind"]
@@ -678,6 +682,7 @@ export type Database = {
           idioma?: string | null
           internet_message_id?: string | null
           reservation_id: string
+          sent_at_graph?: string | null
           solicita_resposta?: boolean | null
           status: Database["reconfirmacao"]["Enums"]["email_send_status"]
           tipo: Database["reconfirmacao"]["Enums"]["email_send_kind"]
@@ -695,6 +700,7 @@ export type Database = {
           idioma?: string | null
           internet_message_id?: string | null
           reservation_id?: string
+          sent_at_graph?: string | null
           solicita_resposta?: boolean | null
           status?: Database["reconfirmacao"]["Enums"]["email_send_status"]
           tipo?: Database["reconfirmacao"]["Enums"]["email_send_kind"]
