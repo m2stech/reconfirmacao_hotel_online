@@ -8,7 +8,7 @@ export const maxDuration = 60;
 
 /**
  * Leitura centralizada da caixa (M15.1) — disparada pelo agendador externo
- * (a cada 15 min) e pelo Vercel Cron. Execução curta e idempotente: lease
+ * (n8n, a cada 15 min). Execução curta e idempotente: lease
  * com token impede execuções simultâneas; o cursor persistido no banco
  * garante a continuidade entre disparos (nada em memória).
  */

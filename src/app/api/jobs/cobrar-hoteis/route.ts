@@ -6,8 +6,7 @@ import { processarLoteDeCobranca, OPCOES_COBRANCA_PADRAO } from "@/features/hote
 export const maxDuration = 60;
 
 /**
- * Disparado 1x/dia pelo Vercel Cron (ver vercel.json — limite do plano
- * Hobby, mesma restrição do Milestone 10). Cobra automaticamente hotéis
+ * Disparado 1x/dia pelo agendador externo (n8n, `0 12 * * *`). Cobra automaticamente hotéis
  * sem resposta há 24h+ desde o último contato, até 3 tentativas por
  * reserva; na 3ª tentativa esgotada, notifica em vez de reenviar
  * (Milestone 11 — decisão fechada com o usuário, sem SLA configurável nem

@@ -1,16 +1,1 @@
-{
-  "crons": [
-    {
-      "path": "/api/jobs/ler-respostas",
-      "schedule": "0 11 * * *"
-    },
-    {
-      "path": "/api/jobs/enviar-pendentes",
-      "schedule": "0 10 * * *"
-    },
-    {
-      "path": "/api/jobs/cobrar-hoteis",
-      "schedule": "0 12 * * *"
-    }
-  ]
-}
+{}

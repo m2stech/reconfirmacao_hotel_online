@@ -6,6 +6,18 @@ Formato de cada entrada: data, título curto, o que mudou e por quê (não só o
 
 ---
 
+## 2026-12-10 — Adequação de infraestrutura: remoção do Cron redundante da Vercel
+
+Autorização recebida: o n8n é o único agendador oficial do projeto. A entrada anterior ("M15.1: implantação em produção") havia reportado, sem corrigir, que `vercel.json` ainda declarava `crons` para as mesmas três rotas que o n8n já aciona (`enviar-pendentes`/`cobrar-hoteis` no mesmo horário exato; `ler-respostas` 1x/dia, redundante com o disparo de 15 min do n8n), e que `enviar-pendentes`/`cobrar-hoteis` não têm lease nem lock contra execução concorrente. Esta entrada registra a correção pontual autorizada.
+
+**Alteração:** `crons` removido integralmente de `vercel.json` (arquivo passa a `{}` — nenhuma outra configuração nativa de agendamento da Vercel existia no projeto; verificado que não há `crons` em nenhum outro `vercel.json`/config e que o projeto na Vercel não tinha nenhum outro Cron Job cadastrado fora do que vinha desse arquivo). Os três endpoints (`enviar-pendentes`, `ler-respostas`, `cobrar-hoteis`), sua autenticação (`CRON_SECRET` via `requisicaoAutenticadaComoCron`) e toda regra de negócio foram preservados sem alteração — só os comentários de documentação no topo de cada rota (e em `cron-auth.ts`/`middleware.ts`) foram corrigidos de "Vercel Cron" para "agendador externo (n8n)", sem tocar lógica.
+
+**Débito técnico registrado (futuro, fora do escopo desta correção):** `enviar-pendentes` (`batch-send.ts`) e `cobrar-hoteis` (`collection.ts`) continuam sem lease/lock algum contra execução concorrente da mesma rota — hoje isso só importava pela duplicidade Vercel+n8n (já eliminada); mas o risco de concorrência interna ao próprio n8n (reexecução manual, retry, timeout de 55s com nova tentativa) continua existindo e não foi tratado aqui, por instrução explícita ("não implementar novos mecanismos de lock").
+
+**Verificação pós-deploy:** nenhum Cron Job cadastrado no projeto Vercel após o deploy (painel/API). Nenhum job de envio/cobrança foi disparado manualmente para teste, por instrução explícita.
+
+---
+
 ## 2026-12-10 — M15.1: implantação em produção (encerramento do milestone)
 
 Autorização recebida para executar o procedimento de implantação (migrations, merge, deploy, reativação) documentado na entrada anterior. Executado integralmente nesta sessão, nesta ordem, sem incidentes.
@@ -29,7 +41,8 @@ Autorização recebida para executar o procedimento de implantação (migrations
 **Débitos técnicos remanescentes (aceitos, não bloqueantes):**
 - Recuperação histórica (mensagens perdidas antes deste deploy) permanece fora de escopo, aguardando autorização separada; scripts de escrita continuam bloqueados.
 - Resíduos de A3 (teto de reanálise cobre só alguns tipos de campo) e A4 (orçamento de IA/transacionalidade/validação por associação da reinterpretação) ficam como pendências específicas da recuperação histórica.
-- ~~Sem agendador externo de 15 min~~ **Removido em 2026-12-10** — existe agendador externo (n8n), ver correção acima. Débito técnico real remanescente: cron redundante em `vercel.json` (três rotas, mesmos horários do n8n para `enviar-pendentes`/`cobrar-hoteis`), reportado e não corrigido.
+- ~~Sem agendador externo de 15 min~~ **Removido em 2026-12-10** — existe agendador externo (n8n), ver correção acima.
+- ~~Cron redundante em `vercel.json`~~ **Removido em 2026-12-10** — `crons` eliminado de `vercel.json` (ver entrada "Adequação de infraestrutura" acima). O n8n é o único agendador. Débito técnico real remanescente: `enviar-pendentes`/`cobrar-hoteis` ainda sem lease/lock contra concorrência interna do próprio n8n (retry/reexecução manual).
 
 **Commit do merge:** `ddbac3c`. **Status do deploy:** Ready, produção, alias `reconfirmacao-hotel-online.vercel.app` promovido. **M15.1 encerrado. M16 liberado para planejamento.**
 
@@ -527,6 +540,6 @@ Lista viva — mover para uma entrada datada acima quando resolvido, não apagar
 - **DELETEs de correção via `service_role` não deixam rastro em `audit_log`.** Sem soft-delete/histórico, uma remoção manual de dado (hotel/reserva duplicada, por exemplo) não é auditável depois do fato. Mitigação simples: inserir manualmente uma linha em `public.audit_log` antes/depois de qualquer DELETE desse tipo.
 - **`hotel_replies` sem coluna de "versão do prompt".** Se o prompt de interpretação de IA mudar ao longo do tempo, não há como correlacionar custo/qualidade por versão retroativamente — só rastreável pelo histórico de commits do prompt em si.
 - **Usuário de sistema (`sistema-jobs@reconfirmacao.internal`) sem marcação visual em `/admin/usuarios`.** Aparece na lista como se fosse um consultor real; mitigação cosmética pendente (badge ou filtro).
-- ~~**Limite de Cron Jobs do plano Vercel Hobby (1x/dia).**~~ **Corrigido/esclarecido em 2026-12-10:** não é mais o estado real — um agendador externo (n8n) chama `ler-respostas` a cada 15 min em produção, independente do limite do plano Hobby da Vercel. O cron 1x/dia continua declarado em `vercel.json`, mas hoje é redundante com o n8n, não a única fonte de disparo (ver entrada "M15.1: implantação em produção").
+- ~~**Limite de Cron Jobs do plano Vercel Hobby (1x/dia).**~~ **Corrigido/esclarecido em 2026-12-10:** não é mais o estado real — um agendador externo (n8n) chama `ler-respostas` a cada 15 min em produção, independente do limite do plano Hobby da Vercel. `vercel.json` não declara mais nenhum cron (removido em 2026-12-10, ver entrada "Adequação de infraestrutura: remoção do Cron redundante da Vercel") — o n8n é a única fonte de disparo.
 - **Convite de usuário e reset de senha redirecionam para o domínio do TripQuote.** Templates de e-mail (Authentication → Emails, compartilhados por projeto Supabase) montam o link manualmente com `{{.SiteURL}}` fixo, ignorando `redirectTo`. Requer decisão de produto que afeta os dois sistemas (ajustar template/Site URL, ou hub de login próprio) — não resolvido no escopo deste repositório.
 - **Sem mecanismo de reprocessamento de resposta de hotel pela UI.** Se a IA interpretar uma resposta incorretamente (ex. caso real da reserva 7FX157, 2026-10-29), a única forma de corrigir o dado já gravado é um script manual pontual (`reinterpretar-*.manual.ts`) usando o `GRANT UPDATE` de exceção concedido em `hotel_replies` (migration `20261029140000`, restrito a `service_role`). Não há botão "Reinterpretar" no dialog de detalhe da reserva. Considerar construir essa funcionalidade se esse tipo de correção se tornar recorrente.

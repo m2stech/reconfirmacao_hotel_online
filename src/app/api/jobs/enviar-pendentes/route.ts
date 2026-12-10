@@ -8,7 +8,7 @@ export const maxDuration = 60;
 const LIMITE_RESERVAS_POR_DISPARO = 25;
 
 /**
- * Disparado periodicamente pelo Vercel Cron (ver vercel.json). Cobre
+ * Disparado periodicamente pelo agendador externo (n8n, `0 10 * * *`). Cobre
  * reservas gravadas sem envio (ex: hotel sem e-mail confirmado no momento
  * do upload, confirmado depois em /hoteis) — o envio inicial no fluxo
  * síncrono de confirmação de importação (Milestone 7/8) continua existindo

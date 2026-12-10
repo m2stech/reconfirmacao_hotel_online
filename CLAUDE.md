@@ -10,7 +10,7 @@ Sistema web (Next.js + Supabase) para a Snow Operadora automatizar o envio e aco
 - **Backend**: Next.js Route Handlers (Node.js), hospedado na **Vercel**
 - **Banco de dados**: Supabase (Postgres) — **projeto compartilhado com o TripQuote**, outro produto da mesma empresa (ver "Banco de dados" abaixo)
 - **Autenticação**: Supabase Auth, reusando `public.profiles` do TripQuote (login único entre os dois produtos)
-- **Jobs em background**: agendador externo (**n8n**) disparando chamadas HTTP autenticadas (timeout de 55 s) aos Route Handlers — `enviar-pendentes` (`0 10 * * *`), `ler-respostas` (`*/15 * * * *`), `cobrar-hoteis` (`0 12 * * *`). Route Handlers curtos e idempotentes (a Vercel não suporta worker de longa duração/polling contínuo — nada de loop vivo tipo `while` + `sleep`); `vercel.json` também declara cron para os três (ver nota de redundância em `docs/CHANGELOG.md`)
+- **Jobs em background**: agendador externo (**n8n**) disparando chamadas HTTP autenticadas (timeout de 55 s) aos Route Handlers — `enviar-pendentes` (`0 10 * * *`), `ler-respostas` (`*/15 * * * *`), `cobrar-hoteis` (`0 12 * * *`). Route Handlers curtos e idempotentes (a Vercel não suporta worker de longa duração/polling contínuo — nada de loop vivo tipo `while` + `sleep`); `vercel.json` não declara cron algum (removido em 2026-12-10 — o n8n é o único agendador oficial, ver `docs/CHANGELOG.md`)
 - **Integração de e-mail**: Microsoft Graph API, app registration dedicado com **client credentials flow** (sem login interativo — ver "Microsoft Graph" abaixo)
 - **IA de interpretação de respostas**: OpenAI (`gpt-5-nano`, JSON Schema estrito)
 - **Busca de contato de hotel**: Tavily
