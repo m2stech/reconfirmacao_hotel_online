@@ -70,6 +70,31 @@ export function salvarArquivoAtomico(caminho: string, conteudo: string): void {
   fs.renameSync(temporario, caminho);
 }
 
+// Codex A4 ("entre diferentes execuções e diretórios"): o arquivo de
+// progresso do orçamento de IA NÃO pode depender do diretório de `--lista`
+// nem do diretório de TRABALHO de cada execução (process.cwd() varia com de
+// onde o operador chama `npx tsx`) — um operador que rode o script de um
+// diretório diferente, ou mova/copie o arquivo da lista para outro lugar
+// entre duas execuções do MESMO lote, não pode por isso resetar
+// silenciosamente o contador já consumido. A única referência estável é a
+// posição deste ARQUIVO no repositório (import.meta.dirname), não o cwd do
+// processo. A única chave variável é o nome do `--lote`. O arquivo fica numa
+// pasta fixa do repositório (nunca em /tmp, que pode ser limpo entre
+// execuções), igual para `recuperar-respostas-ignoradas.manual.ts` e
+// `reinterpretar-legado-m151.manual.ts` — ambos consomem o MESMO orçamento
+// total de 30 chamadas da recuperação histórica.
+const DIR_PROGRESSO_RECUPERACAO = path.join(import.meta.dirname, "..", "..", "..", "..", ".recuperacao-m151");
+
+export function arquivoProgressoDoLote(lote: string): string {
+  fs.mkdirSync(DIR_PROGRESSO_RECUPERACAO, { recursive: true });
+  return path.join(DIR_PROGRESSO_RECUPERACAO, `${lote}.progresso.json`);
+}
+
+export function arquivoResultadoDoLote(prefixo: string, lote: string): string {
+  fs.mkdirSync(DIR_PROGRESSO_RECUPERACAO, { recursive: true });
+  return path.join(DIR_PROGRESSO_RECUPERACAO, `${prefixo}-${lote}.resultado-${Date.now()}.json`);
+}
+
 const SEM_IA: Interpretador = (m, r, e, o) => interpretarResposta(m, r, e, { ...o, permitirIA: false });
 const COM_IA: Interpretador = (m, r, e, o) => interpretarResposta(m, r, e, o);
 
@@ -129,10 +154,11 @@ async function executar() {
   const lista = new Set<string>(JSON.parse(fs.readFileSync(arquivoLista, "utf8")) as string[]);
   if (lista.size === 0) throw new Error("Lista aprovada vazia.");
 
-  // Contador por LOTE (nunca pelo nome do arquivo da lista, que pode ser
-  // copiado/renomeado): persistido a cada TENTATIVA de chamada de IA — não só
-  // no fim da execução — para sobreviver a uma queda no meio do processo.
-  const arquivoProgresso = path.join(path.dirname(arquivoLista), `.recuperacao-${lote}.progresso.json`);
+  // Contador por LOTE (nunca pelo diretório do arquivo da lista, que pode
+  // mudar entre execuções — ver arquivoProgressoDoLote): persistido a cada
+  // TENTATIVA de chamada de IA, não só no fim da execução, para sobreviver a
+  // uma queda no meio do processo.
+  const arquivoProgresso = arquivoProgressoDoLote(lote);
   const progresso: { chamadasIA: number; execucoes: { em: string; metricas: unknown }[] } = fs.existsSync(arquivoProgresso)
     ? JSON.parse(fs.readFileSync(arquivoProgresso, "utf8"))
     : { chamadasIA: 0, execucoes: [] };
@@ -194,19 +220,27 @@ async function executar() {
     // alterado etc.). Isso tem que ser reportado explicitamente, não só
     // somado como mais uma linha de `porTipo`, porque o operador aprovou
     // essa mensagem esperando um resultado específico.
-    const conflitos = daLista.filter((d) => d.tipo !== "registrada").map((d) => ({ internetMessageId: d.internetMessageId, tipo: d.tipo, motivo: d.motivo ?? null }));
-    console.log(
-      JSON.stringify(
-        {
-          porTipo: Object.fromEntries(Object.entries(Object.groupBy(daLista, (d) => d.tipo)).map(([t, v]) => [t, v?.length ?? 0])),
-          naoEncontradas,
-          conflitos,
-          chamadasIATotal: progresso.chamadasIA,
-        },
-        null,
-        2
-      )
-    );
+    const conflitosLista = daLista.filter((d) => d.tipo !== "registrada").map((d) => ({ internetMessageId: d.internetMessageId, tipo: d.tipo, motivo: d.motivo ?? null }));
+    // Codex A4 (achado médio — NDR/confirmações): conflito CRONOLÓGICO
+    // (chronology.ts: ponto fixo legado que não reflete a informação
+    // recuperada) é relatado por mensagem recuperada, nunca só como a
+    // contagem agregada de `metricas.conflitos` — o operador precisa saber
+    // EXATAMENTE qual ponto fixo ficou divergente e por quê, para decidir se
+    // corrige manualmente.
+    const conflitosCronologicos = daLista
+      .filter((d) => d.tipo === "registrada" && d.conflitos && d.conflitos.length > 0)
+      .map((d) => ({ internetMessageId: d.internetMessageId, reservationId: d.reservationId, conflitos: d.conflitos }));
+    const resultado = {
+      em: new Date().toISOString(),
+      porTipo: Object.fromEntries(Object.entries(Object.groupBy(daLista, (d) => d.tipo)).map(([t, v]) => [t, v?.length ?? 0])),
+      naoEncontradas,
+      conflitosLista,
+      conflitosCronologicos,
+      chamadasIATotal: progresso.chamadasIA,
+    };
+    const arquivoResultado = arquivoResultadoDoLote("recuperacao", lote);
+    salvarArquivoAtomico(arquivoResultado, JSON.stringify(resultado, null, 2));
+    console.log(JSON.stringify({ ...resultado, arquivoResultado }, null, 2));
   } finally {
     await rpc.rpc("liberar_lease_leitura", { p_token: concedido.token });
   }

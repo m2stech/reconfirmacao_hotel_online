@@ -22,7 +22,7 @@ export const SEED_DOMINIOS_POR_NOME: Record<string, string[]> = {
   HotelDo: ["hoteldo.com"],
 };
 
-const COLUNAS_NOVAS = ["dominios_resposta", "acomodacoes_da_mensagem", "solicita_resposta", "gerada_automaticamente", "email_send_correlacionado_id", "criterio_correspondencia", "processado_em"];
+const COLUNAS_NOVAS = ["dominios_resposta", "acomodacoes_da_mensagem", "solicita_resposta", "gerada_automaticamente", "email_send_correlacionado_id", "criterio_correspondencia", "processado_em", "sent_at_graph"];
 const TABELAS_NOVAS = ["leitura_falhas", "leitura_caixa", "leitura_execucoes", "broker_dominios_sugeridos"];
 
 export class EscritaBloqueada extends Error {

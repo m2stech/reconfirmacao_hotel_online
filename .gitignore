@@ -23,6 +23,10 @@ roomingList.xlsx
 # Supabase local
 supabase/.temp/
 
+# M15.1: orçamento de IA/relatórios da recuperação histórica (dados reais de
+# execução, nunca sintéticos — não pertence ao repositório)
+.recuperacao-m151/
+
 # Claude Code local settings (machine-specific, not shared)
 .claude/settings.local.json
 
