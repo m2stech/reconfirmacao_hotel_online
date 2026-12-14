@@ -16,7 +16,26 @@ Evelyn Travassos reportou pelo e-mail (thread "Reconfirmação de Hotéis | Expo
 
 **Validação antes do deploy.** Chamada real à API da OpenAI (chave de produção) confirmando: (1) `gpt-5-nano` de fato retorna `model_not_found` (reprodução do bug); (2) `gpt-6-luna` responde 200 em `/v1/chat/completions` com `response_format: json_schema, strict: true` usando o `SCHEMA_INTERPRETACAO` real do projeto e um e-mail de hotel sintético — saída validável pelo schema, números de confirmação e regime alimentar extraídos corretamente; (3) `traduzirTextoIA` (sem schema) também funciona. Suíte completa (485 testes — nenhum dependia do valor exato das constantes de preço) e `tsc --noEmit` limpos após a troca.
 
-**Reprocessamento das 14 mensagens presas e verificação pós-deploy:** ver próxima entrada (ou continuação desta, preenchida após o deploy).
+**Deploy.** Commit `0a75a8d`, push para `main`, deploy automático da Vercel promovido a produção (`dpl_TZXG6T24dc3bduR6rREHpBrWxTU7`, `reconfirmacao-hotel-online.vercel.app`). Confirmado chamando `/api/jobs/ler-respostas` manualmente logo após: `chamadasIA: 1`, `custoIAUsd: 0.00062`, `falhas: 0` — IA funcionando em produção com o modelo novo.
+
+**Reprocessamento das 14 mensagens presas.** Reabertas via a RPC administrativa `decidir_falha_leitura` (decisão "reprocessar", a mesma usada pela tela de administração "Leitura da caixa" — nenhum caminho de gravação novo, nenhum bypass do trigger `exigir_gravacao_pela_leitura`), e processadas pelo próprio job de produção em 4 execuções sucessivas (o reprocessamento tem orçamento de tempo próprio por execução, dentro do prazo de 45 s). Resultado: **14 de 14 interpretadas e registradas em `hotel_replies`** (todas por IA, zero fallback regex necessário), nenhuma falha remanescente. Reservas afetadas (10, algumas com mais de uma mensagem presa):
+
+| Localizador | Hotel | Status manual preexistente |
+|---|---|---|
+| K22443 | Mont Blanc Diamond Flat. | — |
+| 141HT2 | Cross Hotel Kyoto (2 mensagens) | — |
+| 4CZW6P | Tivoli President Milano | — |
+| YH66NQ | Prodigy Santos Dumont by Wish | — |
+| 5K2K1F | Crowne Plaza Copenhagen Towers by IHG | — |
+| P4XN2C | HF Fénix Porto | AGUARDANDO_RESPOSTA |
+| BP326R | Hotel Soho Boutique Congreso (2 mensagens) | — |
+| HG7TRM | Aloft by Marriott San Jose Cupertino | CONFIRMADA |
+| RHG2P4 | Caesars Palace | CONFIRMADA |
+| 8TN85F | Ibis Petrolina (2 mensagens) | RESERVA_CANCELADA |
+
+Nas 4 reservas com status manual preexistente (`P4XN2C`, `HG7TRM`, `RHG2P4`, `8TN85F`), o status não foi alterado pela gravação (`registrar_resposta` nunca escreve `status_manual`): a notificação gerada para cada uma foi `nova_comunicacao` ("resposta recebida após o status definido manualmente"), nunca `revisao_humana`, e cada uma com `chave` própria (`resposta:<internet_message_id>:nova_comunicacao`) — sem risco de notificação duplicada mesmo com as 4 execuções de reprocessamento. As 10 reservas sem status manual seguiram o fluxo normal (`revisao_humana` quando a interpretação indicou revisão, silenciosa quando não).
+
+**Verificação pós-correção.** Nenhuma nova entrada em `leitura_falhas` desde o deploy (consultado às 13:38 UTC, ~6 min e 6 execuções depois); todas as execuções pós-deploy reportam `falhas: 0, falhasEsgotadas: 0`, com 2 chamadas de IA reais bem-sucedidas em mensagens novas (não relacionadas às 14) chegadas nesse intervalo. Diagnóstico considerado encerrado.
 
 ---
 
