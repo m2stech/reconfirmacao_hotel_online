@@ -6,6 +6,20 @@ Formato de cada entrada: data, título curto, o que mudou e por quê (não só o
 
 ---
 
+## 2026-12-14 — Correção emergencial: `gpt-5-nano` desativado pela OpenAI (falha de leitura em toda resposta que precisava de IA)
+
+Evelyn Travassos reportou pelo e-mail (thread "Reconfirmação de Hotéis | Exportação do histórico completo de comunicações em PDF") respostas de hotel normais — "sem prints, mensagem no corpo do email" — aparecendo como falha de leitura no dashboard, a partir de 11/12/2026 à noite, reincidente em 12/12, 13/12 e 14/12.
+
+**Causa raiz.** A OpenAI desativou o modelo `gpt-5-nano` em **2026-12-11** (https://developers.openai.com/api/docs/deprecations). Toda chamada de `interpretarRespostaIA`/`traduzirTextoIA` passou a retornar HTTP 404 `model_not_found`; como é erro 4xx (permanente), `mailbox-reader.ts` esgota na 1ª tentativa e grava em `reconfirmacao.leitura_falhas` com `situacao = 'esgotada'` — gerando a notificação "falha ao processar uma mensagem" mesmo para e-mails perfeitamente normais. **14 mensagens** (2026-12-11T18:25 a 2026-12-14T08:15) ficaram presas nesse estado; nenhuma resposta de hotel foi perdida (a listagem/decisão continuou funcionando — só a etapa de IA falhava), mas nenhuma delas foi interpretada/registrada em `hotel_replies` até esta correção.
+
+**Correção.** `src/lib/openai/client.ts`: modelo trocado para **`gpt-6-luna`** (substituto oficialmente recomendado pela OpenAI para `gpt-5-nano`), agora configurável via env var `OPENAI_MODEL` (padrão `gpt-6-luna`) para a próxima depreciação não exigir deploy de código. Preço por modelo em `PRECOS_POR_MODELO` (US$ 0,10/1M input, US$ 0,50/1M output para `gpt-6-luna` — 2x a 2,5x o preço de `gpt-5-nano`, conferido em https://developers.openai.com/api/docs/models/gpt-6-luna); o módulo falha no boot se `OPENAI_MODEL` apontar para um modelo sem preço cadastrado, para nunca contabilizar custo errado em silêncio. **Nota técnica**: no diagnóstico inicial outro agente de IA (ChatGPT, fora deste projeto) sugeriu `gpt-5.4-nano` como substituto; a própria tabela de depreciações da OpenAI mostra que `gpt-5.4-nano` já está marcado "Deprecated" (desligamento 01/04/2027) e aponta `gpt-6-luna` como substituto também dele — por isso a escolha final foi `gpt-6-luna` diretamente, validada contra a página oficial antes de aplicar.
+
+**Validação antes do deploy.** Chamada real à API da OpenAI (chave de produção) confirmando: (1) `gpt-5-nano` de fato retorna `model_not_found` (reprodução do bug); (2) `gpt-6-luna` responde 200 em `/v1/chat/completions` com `response_format: json_schema, strict: true` usando o `SCHEMA_INTERPRETACAO` real do projeto e um e-mail de hotel sintético — saída validável pelo schema, números de confirmação e regime alimentar extraídos corretamente; (3) `traduzirTextoIA` (sem schema) também funciona. Suíte completa (485 testes — nenhum dependia do valor exato das constantes de preço) e `tsc --noEmit` limpos após a troca.
+
+**Reprocessamento das 14 mensagens presas e verificação pós-deploy:** ver próxima entrada (ou continuação desta, preenchida após o deploy).
+
+---
+
 ## 2026-12-10 — M16: exportação completa do histórico de comunicações em PDF
 
 Evelyn Travassos (04/12/2026): o botão "Baixar PDF" trazia só a última resposta recebida — nesse formato não dava para entender as tratativas realizadas com o hotel/fornecedor. PRD M16 v1.0 aprovado; plano técnico revisado com o usuário (logo só texto, sem asset dedicado; dedupe de citação só exato) e homologação visual de 3 PDFs sintéticos aprovada antes deste merge.

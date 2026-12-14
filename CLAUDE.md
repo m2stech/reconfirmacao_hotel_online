@@ -12,7 +12,7 @@ Sistema web (Next.js + Supabase) para a Snow Operadora automatizar o envio e aco
 - **Autenticação**: Supabase Auth, reusando `public.profiles` do TripQuote (login único entre os dois produtos)
 - **Jobs em background**: agendador externo (**n8n**) disparando chamadas HTTP autenticadas (timeout de 55 s) aos Route Handlers — `enviar-pendentes` (`0 10 * * *`), `ler-respostas` (`*/15 * * * *`), `cobrar-hoteis` (`0 12 * * *`). Route Handlers curtos e idempotentes (a Vercel não suporta worker de longa duração/polling contínuo — nada de loop vivo tipo `while` + `sleep`); `vercel.json` não declara cron algum (removido em 2026-12-10 — o n8n é o único agendador oficial, ver `docs/CHANGELOG.md`)
 - **Integração de e-mail**: Microsoft Graph API, app registration dedicado com **client credentials flow** (sem login interativo — ver "Microsoft Graph" abaixo)
-- **IA de interpretação de respostas**: OpenAI (`gpt-5-nano`, JSON Schema estrito)
+- **IA de interpretação de respostas**: OpenAI, modelo configurável via `OPENAI_MODEL` (padrão **`gpt-6-luna`** desde 2026-12-14 — `gpt-5-nano` foi desativado pela OpenAI em 2026-12-11, ver `docs/CHANGELOG.md`), JSON Schema estrito. Cada modelo suportado tem seu preço em `PRECOS_POR_MODELO` (`src/lib/openai/client.ts`) — nunca trocar o modelo sem adicionar o preço correspondente, ou a contabilização de custo (`email_sends`/`hotel_replies`) fica errada em silêncio.
 - **Busca de contato de hotel**: Tavily
 
 Detalhe e justificativa de cada escolha: `docs/PRD.md` §5 (arquitetura) e §10 (decisões fechadas).

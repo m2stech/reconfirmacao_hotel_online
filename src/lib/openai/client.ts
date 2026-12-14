@@ -9,15 +9,35 @@ import type { AcomodacaoParaIA } from "@/features/hotel-replies/acomodacoes";
 import { SCHEMA_INTERPRETACAO, type InterpretacaoResposta } from "./schema";
 
 const OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions";
-const MODEL = "gpt-5-nano";
+
+// Correção emergencial (2026-12-14): a OpenAI desativou `gpt-5-nano` em
+// 2026-12-11 (https://developers.openai.com/api/docs/deprecations), o que
+// fazia toda interpretação de resposta falhar com HTTP 404 model_not_found
+// (erro permanente — 1 tentativa e esgota, ver `leitura_falhas`). Substituto
+// recomendado pela própria OpenAI: `gpt-6-luna`. Modelo configurável por env
+// var para a próxima depreciação não exigir outro deploy de código; cada
+// modelo suportado precisa do próprio preço em `PRECOS_POR_MODELO` — nunca
+// reaproveitar a constante de custo de um modelo para outro (contabilização
+// de `email_sends`/`hotel_replies` ficaria errada em silêncio).
+const MODEL = (process.env.OPENAI_MODEL ?? "").trim() || "gpt-6-luna";
+
+const PRECOS_POR_MODELO: Record<string, { inputUsdPorMilhao: number; outputUsdPorMilhao: number }> = {
+  // https://developers.openai.com/api/docs/models/gpt-6-luna (checado em 2026-12-14)
+  "gpt-6-luna": { inputUsdPorMilhao: 0.1, outputUsdPorMilhao: 0.5 },
+};
+
+const precoModelo = PRECOS_POR_MODELO[MODEL];
+if (!precoModelo) {
+  throw new Error(`Preço não cadastrado para OPENAI_MODEL="${MODEL}" — adicione em PRECOS_POR_MODELO (src/lib/openai/client.ts) antes de usar este modelo.`);
+}
 
 // Codex (achado médio): timeout por chamada, para que um fetch pendurado
 // não consuma todo o orçamento de tempo de uma execução sem deixar margem
 // para persistir o que já foi decidido.
 const TIMEOUT_MS = 20_000;
 
-export const OPENAI_INPUT_USD_POR_MILHAO = 0.05;
-export const OPENAI_OUTPUT_USD_POR_MILHAO = 0.4;
+export const OPENAI_INPUT_USD_POR_MILHAO = precoModelo.inputUsdPorMilhao;
+export const OPENAI_OUTPUT_USD_POR_MILHAO = precoModelo.outputUsdPorMilhao;
 
 export type ConsumoOpenAI = {
   inputTokens: number;
@@ -202,7 +222,7 @@ export function validarInterpretacao(dados: unknown): InterpretacaoResposta {
 }
 
 /**
- * Chama a OpenAI (`gpt-5-nano`, JSON Schema estrito) para interpretar uma
+ * Chama a OpenAI (configurável via `OPENAI_MODEL`, padrão `gpt-6-luna`; JSON Schema estrito) para interpretar uma
  * resposta de hotel. Nunca chamar em teste de unidade — mockar a resposta
  * (PRD §7.2). Pós-processamento (fallback de número, correção de divergência,
  * mapeamento de confirmação múltipla) fica em `interpret.ts`.
